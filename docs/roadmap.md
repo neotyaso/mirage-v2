@@ -1,7 +1,7 @@
 # ロードマップ（正本） — AI DJ / 3Dパフォーマー
 
 > 最終更新: 2026-11-08
-> 本線: AI DJ / 3Dパフォーマー（D-023）。要件は [requirements.md](requirements.md)、決定は [decisions.md](decisions.md)、設計は [ai-dj-architecture.md](ai-dj-architecture.md)。
+> 本線: AI DJ / 3Dパフォーマー（D-023）。要件は [requirements.md](requirements.md)、決定は [decisions.md](decisions.md)、設計は [ai-dj-architecture.md](ai-dj-architecture.md)、キャラクター作り直しは [character-plan.md](character-plan.md)。
 > レセプション時代の P 計画は [legacy/reception-roadmap.md](legacy/reception-roadmap.md) にアーカイブした。
 
 ## 状態凡例

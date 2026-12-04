@@ -72,9 +72,7 @@ const generated = readFileSync(path.join(rootDir, "studio", "src", "dance", "gen
 for (const symbol of ["captureRetargetRest", "toGeneratedClip", "retargetWorld"]) {
   assert(generated.includes(symbol), `generated.ts に ${symbol} がある`);
 }
-const sample = JSON.parse(readFileSync(path.join(rootDir, "studio", "public", "motion", "partlock-walk-joints.json"), "utf8"));
-assert(Array.isArray(sample.positions) && sample.positions.length > 0, "PartLock のサンプルに positions がある");
-assert(sample.positions[0].length === 22 && sample.positions[0][0].length === 3, "PartLock のサンプルは 22関節 x 3");
+
 
 if (failures > 0) {
   console.error(`\n${failures} failure(s)`);

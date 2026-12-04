@@ -1,7 +1,7 @@
 import * as THREE from "three";
 
 /**
- * PartLock-CMU の 22 関節（SMPL 順）を Mixamo のローカル回転に変換する。
+ * 生成モデル（FloodDiffusion / PartLock など）の 22 関節（SMPL 順）を Mixamo のローカル回転に変換する。
  * 立ち姿（Idle）を基準に、フレーム0との差分だけを Mixamo の骨へ写す。
  */
 
@@ -93,7 +93,7 @@ export function captureRetargetRest(model: THREE.Object3D): RetargetRest {
   }
 
   const rest: Record<string, THREE.Vector3> = {
-    spine: positions.spine.clone().sub(positions.chest),
+    spine: positions.chest.clone().sub(positions.spine),
     chest: positions.upperChest.clone().sub(positions.chest),
     neck: positions.head.clone().sub(positions.neck),
     leftShoulder: positions.leftArm.clone().sub(positions.leftShoulder),
@@ -171,6 +171,8 @@ function retargetLocal(world: Record<string, THREE.Quaternion>, base: Record<str
   const desired: Record<string, THREE.Quaternion> = {};
   const local: Record<string, THREE.Quaternion> = {};
   for (const bone of WORLD_ORDER) {
+    // Mixamo の身体は T ポーズ基準ではないので、1フレーム目との差分だけを写す。
+    // （絶対姿勢を写すと上半身が下を向く。VRM 側はサーバの retarget が絶対姿勢を扱う）
     const delta = world[bone].clone().multiply(base[bone].clone().invert());
     desired[bone] = delta.multiply(rest.standWorld[bone]);
     const parent = WORLD_PARENT[bone];
@@ -180,7 +182,7 @@ function retargetLocal(world: Record<string, THREE.Quaternion>, base: Record<str
   return local;
 }
 
-/** joints: (フレーム, 22, 3)。30fps の AnimationClip を返す。 */
+/** joints: (フレーム, 22, 3)。fps 指定（既定30）の AnimationClip を返す。 */
 export function toGeneratedClip(name: string, joints: number[][][], rest: RetargetRest, fps = 30): THREE.AnimationClip {
   if (joints.length === 0) throw new Error("generated motion has no frames");
   const base = retargetWorld(joints[0], rest);

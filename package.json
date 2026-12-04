@@ -7,7 +7,7 @@
     "dev": "node scripts/dev.mjs",
     "dev:app": "pnpm --dir studio dev",
     "health": "node scripts/health-check.mjs",
-    "test": "node scripts/test-tracking.mjs && node scripts/test-mixamo.mjs && node scripts/test-audio.mjs && node scripts/test-sections.mjs && node scripts/test-dance.mjs",
+    "test": "node scripts/test-tracking.mjs && node scripts/test-mixamo.mjs && node scripts/test-character.mjs && node scripts/test-motions.mjs && node scripts/test-audio.mjs && node scripts/test-sections.mjs && node scripts/test-dance.mjs",
     "build": "pnpm --dir studio build",
     "start": "pnpm --dir studio start"
   },

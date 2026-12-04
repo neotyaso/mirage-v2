@@ -1,59 +1,71 @@
-# PartLock-CMU on Modal
+# FloodDiffusion モーションサーバー（Modal）
 
-PartLock-CMU（Apache 2.0）を Modal の GPU で動かし、テキストから22関節のモーションを生成する。
-MIRAGE 側は `studio/src/dance/generated.ts` で Mixamo のローカル回転に変換して再生する。
+テキストから 22関節のモーションを生成し、`{format, fps, duration, positions}` で返す。
+ステージの GENERATE ボタンと、下部のテキスト入力（チャット）がこれを叩く。
 
-- モデル: https://huggingface.co/Yakimask/PartLock-CMU
-- 出力: 30fps / 22関節（SMPL順）
-- 生成できる動き: CMU MoCap にある短い英語キャプション（`walk`, `run/jog`, `jump`, `Wave`, `kick`, `salsa dance`, `boxing` など）
+- モデル: [AlayaLab/FloodDiffusion](https://huggingface.co/AlayaLab/FloodDiffusion)（Apache-2.0、113M + UMT5-XXL）
+  - `ShandaAI/FloodDiffusion` は `AlayaLab/` へリダイレクトされる（組織名変更）
+  - 速度優先なら `HF_REPO` を `AlayaLab/FloodDiffusionTiny`（9M）にする。品質は落ちる
+- 出力: 22関節 × 3、20fps
+- 学習データ: HumanML3D / BABEL。コードと重みは Apache-2.0 だが、商用利用はデータ側の条項も確認する
 
 ## デプロイ
 
 ```bash
-uvx --with pydantic modal deploy motion/partlock_modal.py
+uvx --with pydantic modal deploy motion/flooddiffusion_modal.py
 ```
 
-表示された URL の末尾に `/generate` を付けて、`studio/.env.local` に置く（Next.js が読む）:
+表示された URL の末尾に `/generate` を付けて `studio/.env.local` に置く:
 
 ```env
-NEXT_PUBLIC_MOTION_URL=https://<workspace>--mirage-partlock-api.<region>.modal.run/generate
+NEXT_PUBLIC_MOTION_URL=https://<workspace>--mirage-flooddiffusion-api.<region>.modal.run/generate
 ```
 
-未設定のときは `studio/public/motion/partlock-walk-joints.json` のサンプルを再生する。
+`NEXT_PUBLIC_` はビルド時に埋め込まれるので、変更したら dev サーバーを再起動する。
 
 ## API
 
 ```bash
 curl -X POST "$NEXT_PUBLIC_MOTION_URL" \
   -H 'Content-Type: application/json' \
-  -d '{"text":"walk","seconds":2,"format":"joints"}'
+  -d '{"text":"a person doing a cartwheel","seconds":5,"smoothing":1.0}'
 ```
 
-- `format: "joints"`（既定）: `{format, fps, duration, positions: [T][22][3], rotations, root_xz}`
-- `format: "vrm"`: `{format, duration, tracks}`（VRM 正規化ボーン。Mixamo には `joints` を使う）
-- CORS は全オリジン許可（公開前にトークンかプロキシを追加する）
+| フィールド | 既定 | 意味 |
+| --- | --- | --- |
+| `text` | — | HumanML3D 風の英語（`a person ...`） |
+| `seconds` | 2.0 | 生成する長さ。`length`（潜在トークン）に変換される |
+| `smoothing` | 1.0 | EMA 平滑化。小さいほど滑らかだが動きが死ぬ |
 
-## コスト
+- `seconds=5` で約97フレーム（5秒弱）。上限は 10 秒相当
+- 返り値の `fps` を見て再生する（クライアント側で 20fps 対応済み）
 
-- `min_containers` なし。GPU はリクエストが来たときだけ起動する。
-- `scaledown_window=60`。最後のリクエストから60秒で停止する。
-- 停止確認:
+## 運用
+
+| 設定 | 意味 |
+| --- | --- |
+| `KEEP_WARM` | `1` にすると `min_containers=1` で常時起動。コールドスタート（約35秒）が消える。GPU代は動いている間ずっと |
+| `GPU` | 既定 `A10G`。フルモデル（UMT5-XXL 込み）で 16GB+ 必要 |
+| 認証 | **未認証**。公開展示の前にトークンかプロキシを入れる |
+
+## 既知の制限
+
+- 生成モーションは拍に同期しない。MIRAGE では1回再生し、次の小節でダンスへ戻る
+- 指・表情は出ない（22関節）
+- 接地は保証されない。腰高さはクライアントの `generated.ts` で正規化している
+- 極端な動き（逆立ちなど）は Tiny では出ない。フルモデルでもプロンプト次第（`cartwheel` は出る）
+
+## モーションの焼き方（Mixamo GLB → VRM トラック）
 
 ```bash
-uvx modal app list
-uvx modal container list
+node scripts/glb2motion.mjs studio/public/models/mixamo studio/public/motions
 ```
 
-すぐ止めたいときは `uvx modal app stop -y <app-id>`（デプロイも消える）。
+`scripts/fbx2motion.mjs`（先生の版）と同じ変換式で、GLB を直接読む。
+出力は `{duration, tracks}`。`house_dancing.json` などがそれ。
 
-## ライセンス
+## 返すデータ
 
-- コードと重み: Apache 2.0（`motion/partlock/LICENSE`）
-- 学習データ: CMU Motion Capture Database（商用製品への同梱は可、データ自体の再販は不可）
-- 大きな `.safetensors` はリポジトリに置かず、Modal Volume `mirage-partlock-weights` に置く。
-
-## 制限
-
-- CMU にない動きはほぼ静止する。任意テキストの表現力が必要なら FloodDiffusion か Kimodo を検討する。
-- 生成モーションは拍に同期していない。MIRAGE では1回再生し、次の小節でダンスへ戻す。
-- エンドポイントは未認証。公開展示の前に必ず認証を入れる。
+- `tracks`: VRM の正規化ボーン（`?avatar=vrm`、既定）
+- `positions`: 22関節 × 3（`?avatar=mixamo` のときにクライアントが使う）
+- `attempts` / `energy`: 動きが小さい結果を引き直した回数と、腰の回転の変化量

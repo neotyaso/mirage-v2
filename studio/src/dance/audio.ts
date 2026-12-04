@@ -11,6 +11,7 @@ export class DanceAudio {
   private source: AudioBufferSourceNode | null = null;
   private buffer: AudioBuffer | null = null;
   private bufferTrack: TrackId | null = null;
+  private customDuration = 0;
   private timer: number | null = null;
   private nextBeatAt = 0;
   private beatCount = 0;
@@ -159,6 +160,51 @@ export class DanceAudio {
 
   async playTrack(trackId: TrackId) {
     await this.start(trackId);
+  }
+
+  /** 外部取得した MP3（/audio/learned/*.mp3 等）をそのまま再生する。 */
+  async playUrl(url: string, loop = true) {
+    const myGen = ++this.gen;
+    if (!this.ctx) {
+      this.ctx = new AudioContext();
+      this.master = this.ctx.createGain();
+      this.master.gain.value = this._muted ? 0 : 0.45;
+      this.music = this.ctx.createGain();
+      this.music.gain.value = 0;
+      this.master.connect(this.music).connect(this.ctx.destination);
+    }
+    await this.ctx.resume();
+    if (myGen !== this.gen) return;
+
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`AUDIO HTTP ${response.status}`);
+    const buf = await this.ctx.decodeAudioData(await response.arrayBuffer());
+    if (myGen !== this.gen) return;
+
+    this.stopSource();
+    const startAt = this.ctx.currentTime + 0.05;
+    const source = this.ctx.createBufferSource();
+    source.buffer = buf;
+    source.loop = loop;
+    this.customDuration = buf.duration;
+    source.connect(this.music!);
+    source.start(startAt);
+    this.source = source;
+    this._playing = true;
+    this.music?.gain.cancelScheduledValues(this.ctx.currentTime);
+    this.music?.gain.setTargetAtTime(this._ducked ? 0.28 : 1, this.ctx.currentTime, 0.06);
+    this.anchor = startAt;
+    this.anchorBpm = this._bpm;
+    this.nextBeatAt = startAt;
+    this.beatCount = 0;
+    if (this.timer === null) this.timer = window.setInterval(() => this.tick(), 25);
+  }
+
+  /** 現在再生中のカスタム曲（playUrl）の経過秒数（ループ時は折り返し）。 */
+  getPlaybackTime(): number {
+    if (!this.ctx || !this._playing) return 0;
+    const elapsed = Math.max(0, this.ctx.currentTime - this.anchor);
+    return this.customDuration > 0 ? elapsed % this.customDuration : elapsed;
   }
 
   /** 描画用の拍位相。音と3Dの揺れを同じクロックに乗せる。 */

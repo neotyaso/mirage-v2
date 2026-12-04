@@ -593,7 +593,7 @@ Director → Cue / ShowAction → Performance Engine → MotionSource → Retarg
 | `studio/src/dance/mc.ts` | DJ用システムプロンプト、Gemini Liveツール、MCプロンプト |
 | `studio/src/dance/audio.ts` | 無料楽曲1曲のWeb Audio再生、停止フェード、ダッキング、拍位相 |
 | `studio/src/dance/mixamo.ts` | Mixamo の読み込み、接地正規化、ルートモーション除去、BPM 追従 |
-| `studio/src/dance/generated.ts` | PartLock の22関節を Mixamo のローカル回転へ変換 |
+| `studio/src/dance/generated.ts` | 生成モデルの22関節を Mixamo のローカル回転へ変換 |
 | `studio/src/talk/TalkStage.tsx` | 会話ページのUI（字幕なし、オーブ） |
 | `studio/src/hooks/useGeminiLive.ts` | カスタムプロンプト／ツール／ツール実行／`prompt()`。会話ページは `capture:true`、ダンスMCは `capture:false` |
 | `studio/public/models/mixamo/` | Mixamo の Michelle＋ダンスクリップ（出典・ライセンスは README） |

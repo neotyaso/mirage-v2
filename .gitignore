@@ -20,7 +20,15 @@ tools/img3d/
 # 展示パネルPDF: 学籍番号・氏名が記載されているためリポジトリには含めない(手元管理)
 mirage-panels-b4.pdf
 
-# 生成モーションの一時出力
+# 生成モーションの一時出力・学習キャッシュ
 motion/out/
-# PartLock の大きな重みは Modal Volume に置く
-motion/partlock/weights/*.safetensors
+studio/public/motions/learned/
+studio/public/audio/learned/
+
+# 外部ライセンスモデル・自動ダウンロード重み（ローカル手元管理）
+motion/body_models/
+motion/*.task
+
+# Blender作業ファイル・ルート直下の中間GLB（本番用GLBは studio/public/models/ 配下に配置）
+*.blend
+/*.glb

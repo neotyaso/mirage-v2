@@ -10,7 +10,8 @@ Text-to-Motion のデモではなく、**判断（LLM）・音楽（MusicTranspo
 
 ## 何が動くか
 
-- Mixamo の人間キャラ（Michelle）＋モーションキャプチャのダンス、歩行（Three.js）
+- 自作キャラクター（`studio/public/models/mirage/mirage.glb`、骨格は Mixamo 互換）＋モーションキャプチャのダンス、歩行（Three.js）
+- ステージ下部の入力欄に英語の指示（`a person waving` など）を書くと、FloodDiffusion がその動きを生成して1回再生する
 - Pixabay の無料楽曲「Dance Electro 120 bpm - Full」（120 BPM、LiteSaturation）
 - BPM 同期、停止フェード、発話ダッキング、拍位相
 - 手動ビートグリッド（120 BPM / 先頭ダウンビート 0.987s / 60小節）と、小節頭のセクション切替（intro / drop / break / build / outro）
@@ -46,7 +47,7 @@ uv run --python 3.12 --with crawl4ai playwright install chromium
 
 `/dance.html` は `/dance` に rewrite される。
 
-会話ページを使うには `GEMINI_API_KEY` が必要。ダンスステージはキーなしでも動く。`studio/.env.local` に `NEXT_PUBLIC_MOTION_URL` を置くと、GENERATE が Modal の PartLock を呼ぶ。未設定なら `studio/public/motion/partlock-walk-joints.json` のサンプルを再生する。
+会話ページを使うには `GEMINI_API_KEY` が必要。ダンスステージはキーなしでも動く。`studio/.env.local` に `NEXT_PUBLIC_MOTION_URL` を置くと、GENERATE とチャットが Modal の FloodDiffusion を呼ぶ。未設定だと生成は失敗する（ダンスとMixamoクリップは動く）。
 
 ## アーキテクチャ
 
@@ -129,6 +130,7 @@ Mixamo アセットのテストは `scripts/test-mixamo.mjs`（GLB の存在・�
 | なぜそう決めたか | [docs/decisions.md](docs/decisions.md) |
 | 何を次にやるか | [docs/roadmap.md](docs/roadmap.md) |
 | AI DJ の設計 | [docs/ai-dj-architecture.md](docs/ai-dj-architecture.md) |
+| キャラクターの作り直し | [docs/character-plan.md](docs/character-plan.md) |
 | 再開メモ | [docs/NEXT.md](docs/NEXT.md) |
 | 過去の経緯 | [records/history.md](records/history.md) |
 | レセプション時代 | [docs/legacy/](docs/legacy/) |

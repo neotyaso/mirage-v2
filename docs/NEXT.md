@@ -1,18 +1,19 @@
 # 再開メモ（mirage-v2 / AI DJ）
 
-> 最終更新: 2026-11-18
+> 最終更新: 2026-11-19
 > ブランチ: `ai-dj`
 > 現在の本線: **AI DJ / 3Dパフォーマー**（D-023）。レセプションは退役し、旧要件は `docs/legacy/` にアーカイブ。
 
 ## 今どこにいるか
 
 - `/` が **Gemini Live と話せる会話ページ**。`/dance` が **ダンスステージ**（`/dance.html` は rewrite）。いまは別ページ。
-- 身体は **Mixamo の Michelle ＋ モーションキャプチャのダンスクリップ**。`src/dance/mixamo.ts` が読み込み・BPM 追従・クロスフェード・接地正規化を持つ。`RobotExpressive.glb` と手続きダンス層はステージから外した。
+- 身体は **自作キャラクター＋Mixamo のダンスクリップ**。`character/build_human.py` が MPFB2 の人体ベースに Michelle の mixamorig 骨格（65本）を載せて `studio/public/models/mirage/mirage.glb` を生成する。骨格が Mixamo 互換なのでクリップは変換なしで刺さる。`src/dance/mixamo.ts` が読み込み・BPM 追従・クロスフェード・接地正規化を持つ。
 - `ShowAction` / `ShowState`、Pixabay の無料楽曲「Dance Electro 120 bpm」1曲、停止フェード、ダッキング、拍位相、BPM 同期、歩行が動く。
 - ダンスクリップは `Robot_Hip_Hop_Dance`（hype）/ `Twist_Dance`（cool）/ `Macarena_Dance`（cute）/ `House_Dancing`（chill）。`Breakdance_Uprock`（2.25秒で背を向ける短いループ）と `Jazz_Dancing`（Tポーズのまま同じキックを繰り返す壊れたクリップ）は 2026-11-12 に差し替えた。`src/dance/dance.ts` の手続きサンプラーは未使用で、style/moves の型と `mergeDanceCue` だけ MC ツール用に残している。
 - ビートグリッドは **120 BPM / 先頭ダウンビート 0.987s / 60小節**。`show.ts` の `sectionAtBar` が intro / build / drop / break / outro を返し、`DanceStage` が小節頭でセクションのクリップへ切り替える。`playTrack` / `stopMusic` / `dance` は次の小節頭に量子化する。
 - ヘッダーに **STOP MUSIC / PLAY MUSIC** ボタン、開始前に黒背景・白文字の **PLEASE TURN UP THE VOLUME.** オーバーレイを置いた。
-- **生成モーション**: Modal の GPU で **PartLock-CMU** を動かし、`generate_motion` の土台を作った。`studio/src/dance/generated.ts` が22関節を Mixamo のローカル回転に変換し、ヘッダーの **GENERATE** ボタンで1回再生して次の小節でダンスへ戻す。エンドポイントは `NEXT_PUBLIC_MOTION_URL`、未設定時は `studio/public/motion/partlock-walk-joints.json` のサンプル。
+- **生成モーション**: Modal の GPU で **FloodDiffusion（フル, 113M）** を動かしている。`motion/flooddiffusion_modal.py` がテキストから22関節を生成し、`studio/src/dance/generated.ts` が Mixamo のローカル回転へ変換する。ヘッダーの **GENERATE** と、ステージ下部の**テキスト入力（チャット）**から呼べる。エンドポイントは `NEXT_PUBLIC_MOTION_URL`。
+- **PartLock-CMU は退役**（2026-11-19 に削除）。CMU に無い動きが出せず、FloodDiffusion で足りるため。
 - `scripts/test-mixamo.mjs` で GLB、`scripts/test-audio.mjs` で音源、`scripts/test-sections.mjs` でビートグリッドとセクション割りを確認。`scripts/test-dance.mjs` は旧手続き核のテストとして残っている。
 - **会話ページ**: `src/talk/TalkStage.tsx` が `useGeminiLive` を `capture: true` で使い、START で Gemini Live に接続する。字幕・テロップは出さない。Studio（:3000）と `GEMINI_API_KEY` が必要。ヘッドレス Chrome で `listening` まで確認済み。
 - ダンスステージの MC は現在**接続していない**。`useGeminiLive` とツールは残しているが、`startSession` から `connect()` しない。ステージはダンスのみ。
@@ -53,6 +54,16 @@
 - 変更する前に `decisions.md` と `requirements.md` を更新し、そのあとコードを書く。
 
 ## 直近の作業ログ
+
+- 2026-11-19: **アバターを3種類から選べるようにした**。既定は元の Michelle（`/dance`）、`?avatar=robot` で自作ロボット（`mirage.glb`）、`?avatar=vrm` で先生の VRM。Mixamo 系はダンスクリップも Mixamo の GLB、生成モーションは Modal が返す `positions` から変換する。
+- 2026-11-19: **生成終了時の固まりを修正、元の Michelle に戻せるようにした**。`clampWhenFinished` のまま次の小節まで待っていたので、最後のポーズで数秒止まって見えていた。`finished` で即座にセクションのダンスへクロスフェードする。あわせて `?avatar=mixamo` で元の Michelle（Mixamo リグ）に切り替えられるようにし、Modal は `tracks`（VRM）と `positions`（Mixamo）の両方を返す。
+- 2026-11-19: **生成が「ほぼ動かない」問題に対処**。同じ英語プロンプトでも出力の動きの大きさが3倍ばらつく（腰の回転変化 0.037〜0.099）ことがあり、そのまま再生すると「その場でぐだぐだ」に見えていた。`torch.manual_seed` で固定し、腰の回転の変化量が 0.05 未満なら別シードで最大3回作り直して、一番動くものを返すようにした（応答に `attempts` / `energy`）。あわせて `/dance` の読み込み時に温めの生成リクエストを投げ、85秒のコールドスタートを来場者の操作前に済ませる。日本語→英語の翻訳ルートは不要との指示で削除。
+- 2026-11-19: **Mixamo の6クリップを先生の形式へ焼き直し**。`scripts/glb2motion.mjs` が GLB を直接読み、`fbx2motion.mjs` と同じ式（`parentRest * qLocal * restWorld^-1`）で VRM 正規化ボーンの JSON を出力する。`walking` / `robot_hip_hop_dance` / `twist_dance` / `macarena_dance` / `house_dancing` を `studio/public/motions/` に追加し、style 4種と歩行を復活。`scripts/test-motions.mjs` を追加。
+- 2026-11-19: **先生の live3d の身体パイプラインを移植**。`frontend/public/character.vrm` と `/motions/*.json`（idle/dance/wave/nod/bow/thinking/talking1/2）をコピーし、`frontend/lib/motion-clips.ts` の `toClip` / `takeRootMotion` を `studio/src/dance/motion-clips.ts` に、`server/retarget.py` を `motion/retarget.py` に持ってきた。ステージの身体を Mixamo から VRM（`@pixiv/three-vrm`）へ差し替え、Modal は `{duration, tracks}` を返す。`a person doing a handstand` が VRM で床に手を着けて成立するのを確認。残: style 4種と歩行は dance で代用中（クリップ未焼き）。
+- 2026-11-19: **FloodDiffusion をフルモデルへ切替、生成モーションの変換を修正、PartLock を削除**。先生の `live3d/server/` と比較して、うちは Tiny（9M）＋`smoothing_alpha=0.5`＋「1フレーム目との差分」で変換していた。フル（113M）＋`smoothing=1.0` にし、`generated.ts` は**全身回転ではなくヨーだけを基準**に変更（逆立ちのような絶対姿勢が差分で消えていた）。`a person doing a handstand` が全フレーム反転するのを確認。クライアントのタイムアウトはコールドスタート95秒に合わせて180秒へ。PartLock はファイル・Modalアプリ・サンプルJSON・参照をすべて削除。
+- 2026-11-19: **テキストで動きを指定する入力を追加**。`/dance` 下部の入力欄から英語の指示を送ると、`generateMotion(text)` が FloodDiffusion に投げ、返ってきた 20fps / 22関節を1回再生して次の小節でダンスへ戻る。既定モデルはロボット（`mirage.glb`）に戻し、人体版は `mirage-human.glb` に退避した（`build_human.py` の出力先も変更）。
+- 2026-11-19: **自作キャラクターへ差し替え**。`character/build_human.py` が MPFB2 の人体ベースを作り、Michelle.glb の mixamorig 骨格（65本）へ Data Transfer でウェイトを載せ、`studio/public/models/mirage/mirage.glb` に書き出す。`studio/src/dance/mixamo.ts` の `CHARACTER` でモデルを差し替え可能にし、クリップ1本欠けても続行するようにした。`scripts/test-character.mjs` を追加。`/dance` で自作モデルが Mixamo のダンスを踊るのをヘッドレス Chrome で確認。
+- 2026-11-19: **FloodDiffusionTiny を Modal にデプロイ**（`motion/flooddiffusion_modal.py`）。`ShandaAI/FloodDiffusionTiny`（Apache-2.0 / 22関節 / 20fps）を A10G で動かし、PartLock と同じ `{fps, positions}` を返す。flash-attn は torch2.6 用のビルド済みホイール、torch 2.5 では transformers が pickle 重みを拒否する（CVE-2025-32434）。`NEXT_PUBLIC_MOTION_URL` を新エンドポイントへ切り替え、GENERATE が 2.5秒（ウォーム時）で再生されるのを確認。コールドスタートは約35秒。
 
 - 2026-11-18: **Next.js に統合**。`studio/` を `mirage` アプリ本体にし、`app/(stage)/page.tsx` = 会話、`app/(stage)/dance/page.tsx` = ダンス、`app/studio/` = 管理ダッシュボード、`app/api/` = トークン・検索・天気・Vision に整理した。Vite / ルート `src` / ルート `public` / `index.html` / `dance.html` は削除し、`/dance.html` は `/dance` に rewrite。`useGeminiLive` は `/api/live/token` を直接叩き、`NEXT_PUBLIC_MOTION_URL` で Modal の PartLock に接続する。ヘッドレス Chrome で会話の `listening`、ダンスの `GENERATE` まで確認。
 - 2026-11-15: **PartLock-CMU を Modal（A10G）にデプロイ**。`motion/partlock_modal.py` が `joints` / `vrm` を返し、CORS を許可、`scaledown_window=60`・`min_containers` なしでアイドル時は停止する。`src/dance/generated.ts` で22関節を Mixamo のローカル回転に変換（Idle 立ち姿を rest、フレーム0との差分を適用）。`DanceStage` の **GENERATE** ボタンで生成 walk を1回再生し、次の小節でダンスへ戻す。ヘッドレス Chrome で実エンドポイント経由の再生を確認。エンドポイントは未認証なので公開前に認証を追加する。

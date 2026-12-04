@@ -7,7 +7,8 @@ const TALK_PROMPT =
   "あなたは MIRAGE の対話パートナーです。日本語で、短く自然に話します。" +
   "一文は40文字以内。相手の話をよく聞き、相づちを打ち、必要なら質問を返します。" +
   "落ち着いた、少し神秘的な口調。説教くさくならない。" +
-  "天気・検索・施設案内は今は使いません。";
+  "天気を聞かれたら get_weather を、最新ニュースやイベントなど知らない情報は web_search（必要なら fetch_page）で調べて答えます。" +
+  "検索前には「ちょっと調べますね」と一言添えてください。";
 
 function stateClass(state: GeminiState): string {
   if (state === "speaking") return "is-speaking";
@@ -23,7 +24,6 @@ export function TalkStage() {
   const gemini = useGeminiLive({
     capture: true,
     systemPrompt: TALK_PROMPT,
-    tools: [],
     onError: (e) => setError(e.message),
   });
 

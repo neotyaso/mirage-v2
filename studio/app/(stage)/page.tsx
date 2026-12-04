@@ -1,5 +1,5 @@
-import { TalkStage } from "@/src/talk/TalkStage";
+import { DanceStage } from "@/src/dance/DanceStage";
 
 export default function Page() {
-  return <TalkStage />;
+  return <DanceStage />;
 }

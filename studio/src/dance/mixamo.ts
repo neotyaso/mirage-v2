@@ -2,8 +2,184 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import type { DanceStyle } from "./dance";
 import { captureRetargetRest, type RetargetRest } from "./generated";
+import type { MotionData } from "./motion-clips";
+import { TRACKS, type Track } from "./show";
 
 const DIR = "/models/mixamo";
+const IDLE_MOTION_URL = "/motions/idle.json";
+const PRESET_GESTURES = ["wave", "nod", "bow"] as const;
+
+/** VRM 正規化ボーン名 → Mixamo ボーン名（scripts/glb2motion.mjs の逆写像）。 */
+const VRM_TO_MIXAMO: Record<string, string> = (() => {
+  const map: Record<string, string> = {
+    hips: "mixamorigHips",
+    spine: "mixamorigSpine",
+    chest: "mixamorigSpine1",
+    upperChest: "mixamorigSpine2",
+    neck: "mixamorigNeck",
+    head: "mixamorigHead",
+  };
+  for (const [side, S] of [["left", "Left"], ["right", "Right"]] as const) {
+    Object.assign(map, {
+      [`${side}Shoulder`]: `mixamorig${S}Shoulder`,
+      [`${side}UpperArm`]: `mixamorig${S}Arm`,
+      [`${side}LowerArm`]: `mixamorig${S}ForeArm`,
+      [`${side}Hand`]: `mixamorig${S}Hand`,
+      [`${side}UpperLeg`]: `mixamorig${S}UpLeg`,
+      [`${side}LowerLeg`]: `mixamorig${S}Leg`,
+      [`${side}Foot`]: `mixamorig${S}Foot`,
+      [`${side}Toes`]: `mixamorig${S}ToeBase`,
+      [`${side}ThumbMetacarpal`]: `mixamorig${S}HandThumb1`,
+      [`${side}ThumbProximal`]: `mixamorig${S}HandThumb2`,
+      [`${side}ThumbDistal`]: `mixamorig${S}HandThumb3`,
+    });
+    for (const [f, F] of [["Index", "Index"], ["Middle", "Middle"], ["Ring", "Ring"], ["Little", "Pinky"]] as const) {
+      Object.assign(map, {
+        [`${side}${f}Proximal`]: `mixamorig${S}Hand${F}1`,
+        [`${side}${f}Intermediate`]: `mixamorig${S}Hand${F}2`,
+        [`${side}${f}Distal`]: `mixamorig${S}Hand${F}3`,
+      });
+    }
+  }
+  return map;
+})();
+
+type MixamoClipOptions = {
+  /** 腕を外側へ開く角度（度）。VRM/SMPL の細身腕が Mixamo 体型へめり込むのを防ぐ。 */
+  armOutDeg?: number;
+  /** 首の前後傾き補正（度、負で上向き）。SMPL の NECK→HEAD 前傾バイアスを打ち消す。 */
+  neckPitchDeg?: number;
+};
+
+type MixamoBoneRest = {
+  mixamoName: string;
+  restWorld: THREE.Quaternion;
+  parentInv: THREE.Quaternion;
+};
+
+type MixamoRestMap = Map<string, MixamoBoneRest>;
+
+/** モデルが T ポーズ（`normalizeMixamoModel` の前）の状態で、各ボーンの基準回転を記録する。 */
+function captureMixamoRest(model: THREE.Object3D, rootRotationX: number): MixamoRestMap {
+  model.updateMatrixWorld(true);
+  const rootFix = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), rootRotationX);
+  const restMap: MixamoRestMap = new Map();
+  for (const [vrmBone, mixamoName] of Object.entries(VRM_TO_MIXAMO)) {
+    const node = model.getObjectByName(mixamoName);
+    if (!node) continue;
+    const restWorld = node.getWorldQuaternion(new THREE.Quaternion());
+    const parentRest = node.parent
+      ? node.parent.getWorldQuaternion(new THREE.Quaternion())
+      : new THREE.Quaternion();
+    // Hips の親は再生時に rootRotationX で打ち消された向きになる
+    const parentRef = vrmBone === "hips" ? rootFix.clone().multiply(parentRest) : parentRest;
+    restMap.set(vrmBone, { mixamoName, restWorld, parentInv: parentRef.clone().invert() });
+  }
+  return restMap;
+}
+
+/** 生成モーションの腰の移動（腰の高さ=1 とした比）。ステージ側で hipsHeight を掛けて robotRoot に反映する。 */
+export type RootMotion = { times: ArrayLike<number>; x: number[]; y: number[]; z: number[] };
+
+/**
+ * `/motions/*.json` や生成サーバの `{duration, tracks}`（VRM 正規化ボーンの絶対回転）を
+ * Mixamo 骨格のローカル回転クリップへ変換する。腰の水平移動はクリップに入れず `root` で返す。
+ */
+function motionToMixamoClip(
+  name: string,
+  motion: MotionData,
+  restMap: MixamoRestMap,
+  options: MixamoClipOptions = {},
+): { clip: THREE.AnimationClip; root: RootMotion | null } {
+  const tracks: THREE.KeyframeTrack[] = [];
+  const qWorld = new THREE.Quaternion();
+  const qLocal = new THREE.Quaternion();
+  const armRad = THREE.MathUtils.degToRad(options.armOutDeg ?? 0);
+  const leftArmOut = armRad ? new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), armRad) : null;
+  const rightArmOut = armRad ? new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), -armRad) : null;
+  const neckPitch = options.neckPitchDeg
+    ? new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), THREE.MathUtils.degToRad(options.neckPitchDeg))
+    : null;
+  let root: RootMotion | null = null;
+
+  for (const [vrmBone, track] of Object.entries(motion.tracks)) {
+    const boneRest = restMap.get(vrmBone);
+    if (!boneRest) continue;
+    const { mixamoName, restWorld, parentInv } = boneRest;
+
+    if (track.rotation) {
+      const offset =
+        vrmBone === "leftUpperArm"
+          ? leftArmOut
+          : vrmBone === "rightUpperArm"
+            ? rightArmOut
+            : vrmBone === "neck"
+              ? neckPitch
+              : null;
+
+      const src = track.rotation.values;
+      const dst = new Array<number>(src.length);
+      for (let i = 0; i < src.length; i += 4) {
+        qWorld.set(src[i], src[i + 1], src[i + 2], src[i + 3]).normalize();
+        if (offset) qWorld.premultiply(offset).normalize();
+        qLocal.copy(parentInv).multiply(qWorld).multiply(restWorld).normalize();
+        dst[i] = qLocal.x;
+        dst[i + 1] = qLocal.y;
+        dst[i + 2] = qLocal.z;
+        dst[i + 3] = qLocal.w;
+      }
+      tracks.push(new THREE.QuaternionKeyframeTrack(`${mixamoName}.quaternion`, track.rotation.times, dst));
+    }
+
+    if (vrmBone === "hips" && track.position) {
+      const src = track.position.values;
+      const dst = new Array<number>(src.length);
+      const xs: number[] = [];
+      const ys: number[] = [];
+      const zs: number[] = [];
+      for (let i = 0; i < src.length; i += 3) {
+        // クリップ側は他 Mixamo クリップと同じ基準に揃えて床ズレを防ぎ、実移動は root で robotRoot へ渡す
+        dst[i] = 0;
+        dst[i + 1] = src[i + 1];
+        dst[i + 2] = 0;
+        xs.push(src[i]);
+        ys.push(src[i + 1]);
+        zs.push(src[i + 2]);
+      }
+      tracks.push(new THREE.VectorKeyframeTrack(`${mixamoName}.position`, track.position.times, dst));
+      root = { times: track.position.times, x: xs, y: ys, z: zs };
+    }
+  }
+
+  return { clip: new THREE.AnimationClip(name, motion.duration, tracks), root };
+}
+
+/**
+ * ステージの身体。自作モデル（`character/build_mirage.py`）で、
+ * 骨格は Mixamo 互換（mixamorig 65本）なので、下のクリップがそのまま刺さる。
+ * 差し替えるときはこの3行だけ。
+ */
+export type CharacterDef = { dir: string; file: string; rootRotationX: number };
+
+/** 既定の身体（MIRAGE オリジナルモデル）。?avatar=michelle で元の Michelle、?avatar=robot で mirage.glb、?avatar=vrm で先生の VRM。 */
+export const CHARACTER: CharacterDef = {
+  dir: "/models/mirage",
+  file: "mirage_final.glb",
+  // Blender 由来の GLB はルートに +90°X が付く。Michelle.glb と同じ補正で打ち消す。
+  rootRotationX: -Math.PI / 2,
+};
+
+export const MICHELLE: CharacterDef = {
+  dir: "/models/mixamo",
+  file: "Michelle.glb",
+  rootRotationX: -Math.PI / 2,
+};
+
+export const ROBOT: CharacterDef = {
+  dir: "/models/mirage",
+  file: "mirage.glb",
+  rootRotationX: -Math.PI / 2,
+};
 
 /**
  * Mixamo のモーションは 30fps のモーションキャプチャで、曲のテンポとは独立している。
@@ -66,9 +242,10 @@ export function normalizeMixamoModel(
   model: THREE.Object3D,
   mixer: THREE.AnimationMixer,
   idle: THREE.AnimationAction,
+  rootRotationX = 0,
   targetHeight = 1.72,
 ): RetargetRest {
-  model.rotation.x = -Math.PI / 2;
+  model.rotation.x = rootRotationX;
   idle.reset().play();
   idle.time = 0.5;
   mixer.update(0);
@@ -98,21 +275,55 @@ export type MixamoRig = {
   mixer: THREE.AnimationMixer;
   actions: Map<string, THREE.AnimationAction>;
   retarget: RetargetRest | null;
+  hipsHeight: number;
+  toMotionClip: (name: string, motion: MotionData) => { clip: THREE.AnimationClip; root: RootMotion | null };
 };
 
-export async function loadMixamoRig(loader: GLTFLoader): Promise<MixamoRig> {
-  const gltf = await loader.loadAsync(`${DIR}/Michelle.glb`);
+export async function loadMixamoRig(loader: GLTFLoader, character: CharacterDef = CHARACTER): Promise<MixamoRig> {
+  const gltf = await loader.loadAsync(`${character.dir}/${character.file}`);
   const model = gltf.scene;
+  const isMirageCustom = character.file === "mirage_final.glb";
   model.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh)) return;
-    obj.castShadow = true;
-    obj.receiveShadow = true;
+    const isHeadMesh = /head/i.test(obj.name);
+    const isHairMesh = /hair/i.test(obj.name);
+    const isEyeMesh = /eyes/i.test(obj.name);
+    const isOralMesh = /teeth|tongue|mouth/i.test(obj.name);
+    const isCardMesh = /hair|eyebrow|eyelash/i.test(obj.name);
+    // 髪・眉・まつ毛・口腔パーツから頬や口へ落ちる不自然な硬い影を防ぐ
+    obj.castShadow = !(isCardMesh || isOralMesh);
+    obj.receiveShadow = !isOralMesh;
     const materials = Array.isArray(obj.material) ? obj.material : [obj.material];
     for (const material of materials) {
       if (!(material instanceof THREE.MeshStandardMaterial)) continue;
-      // 布と肌がスポットライトで鏡面発光してブルームに飛ぶのを抑える。
-      material.metalness = Math.min(material.metalness, 0.02);
-      material.roughness = Math.max(material.roughness, 0.82);
+      if (isMirageCustom) {
+        // 頭部はブルーム＋環境マップによるキラキラ反射を完全カットし、ボディのレザー・ブーツ質感は活かす
+        if (isHeadMesh) {
+          material.metalness = 0.0;
+          material.roughness = Math.max(material.roughness, 0.90);
+          material.envMapIntensity = 0.10;
+          if (material instanceof THREE.MeshPhysicalMaterial) {
+            material.specularIntensity = 0.0;
+          }
+        }
+        if (isEyeMesh) {
+          material.metalness = 0.0;
+          material.roughness = 0.14;
+          material.envMapIntensity = 0.45;
+        }
+        if (isCardMesh) material.side = THREE.DoubleSide;
+        if (isHairMesh) {
+          material.alphaTest = 0.35;
+          material.transparent = false;
+          material.depthWrite = true;
+          material.roughness = Math.max(material.roughness, 0.60);
+          material.envMapIntensity = 0.25;
+        }
+      } else {
+        // 布と肌がスポットライトで鏡面発光してブルームに飛ぶのを抑える。
+        material.metalness = Math.min(material.metalness, 0.02);
+        material.roughness = Math.max(material.roughness, 0.82);
+      }
     }
   });
 
@@ -125,17 +336,54 @@ export async function loadMixamoRig(loader: GLTFLoader): Promise<MixamoRig> {
 
   for (const clip of gltf.animations) add(clip, clip.name);
 
-  const external = await Promise.all(
-    MIXAMO_CLIPS.map(async (def) => ({ def, gltf: await loader.loadAsync(`${DIR}/${def.file}.glb`) })),
-  );
-  for (const { def, gltf: clipGltf } of external) {
+  const fetchMotion = (url: string) =>
+    fetch(url)
+      .then((res) => (res.ok ? (res.json() as Promise<MotionData>) : null))
+      .catch(() => null);
+
+  const trackMotions = Object.entries(TRACKS)
+    .map(([id, t]: [string, Track]) => ({ name: t.danceClip ?? id, url: t.motionFile }))
+    .filter((entry): entry is { name: string; url: string } => Boolean(entry.url));
+
+  const [external, frontIdle, gestures, customDances] = await Promise.all([
+    Promise.allSettled(
+      MIXAMO_CLIPS.map(async (def) => ({ def, gltf: await loader.loadAsync(`${DIR}/${def.file}.glb`) })),
+    ),
+    fetchMotion(IDLE_MOTION_URL),
+    Promise.all(PRESET_GESTURES.map(async (name) => ({ name, data: await fetchMotion(`/motions/${name}.json`) }))),
+    Promise.all(trackMotions.map(async ({ name, url }) => ({ name, data: await fetchMotion(url) }))),
+  ]);
+  for (const result of external) {
+    // 1本欠けても他のクリップで公演を続ける（manifest を増やしたときの事故を局所化）
+    if (result.status === "rejected") {
+      console.error("Mixamo clip failed to load", result.reason);
+      continue;
+    }
+    const { def, gltf: clipGltf } = result.value;
     for (const clip of clipGltf.animations) add(clip, def.id);
+  }
+  const restMap = captureMixamoRest(model, character.rootRotationX);
+  const toMotionClip = (name: string, motion: MotionData) =>
+    motionToMixamoClip(name, motion, restMap, {
+      armOutDeg: 10,
+      neckPitchDeg: motion.tracks.head ? 0 : -28,
+    });
+  if (frontIdle?.tracks) {
+    add(motionToMixamoClip("Idle", frontIdle, restMap, { armOutDeg: 12 }).clip, "Idle");
+  }
+  for (const { name, data } of gestures) {
+    if (data?.tracks) add(motionToMixamoClip(name, data, restMap, { armOutDeg: 10 }).clip, name);
+  }
+  for (const { name, data } of customDances) {
+    if (data?.tracks) add(motionToMixamoClip(name, data, restMap, { armOutDeg: 10, neckPitchDeg: -20 }).clip, name);
   }
 
   const idle = actions.get("Idle");
-  const retarget = idle ? normalizeMixamoModel(model, mixer, idle) : null;
+  const retarget = idle ? normalizeMixamoModel(model, mixer, idle, character.rootRotationX) : null;
+  const hipsNode = model.getObjectByName("mixamorigHips");
+  const hipsHeight = hipsNode ? Math.max(hipsNode.getWorldPosition(new THREE.Vector3()).y, 0.5) : 0.95;
 
-  return { model, mixer, actions, retarget };
+  return { model, mixer, actions, retarget, hipsHeight, toMotionClip };
 }
 
 /**

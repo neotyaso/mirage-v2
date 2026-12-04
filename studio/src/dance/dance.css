@@ -187,7 +187,7 @@ body {
   position: absolute;
   z-index: 4;
   left: 50%;
-  bottom: clamp(24px, 5vh, 54px);
+  bottom: clamp(92px, 12vh, 120px);
   transform: translateX(-50%);
   width: min(760px, calc(100vw - 2 * clamp(18px, 3vw, 36px)));
   margin: 0;
@@ -352,5 +352,85 @@ body {
 
   .dj-start {
     transition-duration: 0.01ms;
+  }
+}
+
+/* テキストで動きを指定する入力（生成モデル用） */
+.dj-chat {
+  position: absolute;
+  left: 50%;
+  bottom: 20px;
+  transform: translateX(-50%);
+  width: min(640px, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  z-index: 5;
+}
+
+.dj-chat-log {
+  margin: 0;
+  font-family: "SFMono-Regular", Menlo, monospace;
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--dj-cyan);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  opacity: 0.8;
+}
+
+.dj-chat-row {
+  display: flex;
+  gap: 8px;
+}
+
+.dj-chat input {
+  flex: 1;
+  min-width: 0;
+  appearance: none;
+  border: 1px solid var(--dj-line);
+  border-radius: 999px;
+  background: rgba(6, 9, 18, 0.72);
+  color: var(--dj-ink);
+  padding: 10px 16px;
+  font-family: "SFMono-Regular", Menlo, monospace;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  backdrop-filter: blur(8px);
+  outline: none;
+}
+
+.dj-chat input::placeholder {
+  color: var(--dj-dim);
+}
+
+.dj-chat input:focus {
+  border-color: rgba(94, 231, 255, 0.55);
+}
+
+.dj-chat button {
+  appearance: none;
+  border: 1px solid rgba(94, 231, 255, 0.4);
+  border-radius: 999px;
+  background: rgba(94, 231, 255, 0.12);
+  color: var(--dj-ink);
+  padding: 0 18px;
+  font-family: "SFMono-Regular", Menlo, monospace;
+  font-size: 9px;
+  letter-spacing: 0.14em;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+}
+
+.dj-chat button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+@media (max-width: 720px) {
+  .dj-chat {
+    bottom: 14px;
   }
 }

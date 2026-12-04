@@ -69,6 +69,12 @@ function stopServices() {
   }
 }
 process.on("exit", stopServices);
+for (const sig of ["SIGINT", "SIGTERM"]) {
+  process.on(sig, () => {
+    stopServices();
+    process.exit(0);
+  });
+}
 
 // 起動直後は応答できないので、待ってから次の工程へ進む
 async function waitFor(url, timeoutMs = 20000) {

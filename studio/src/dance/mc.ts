@@ -1,24 +1,32 @@
 import { Type } from "@google/genai";
 import type { FunctionDeclaration } from "@google/genai";
-import type { ShowState } from "./show";
+import { TRACKS, TRACK_IDS, type ShowState, type Track } from "./show";
+
+const TRACK_LIST_DESC = TRACK_IDS.map((id) => {
+  const t: Track = TRACKS[id];
+  const alias = t.aliases?.length ? `（${t.aliases.join(" / ")}）` : "";
+  return `${id}: ${t.name}${alias}`;
+}).join(", ");
 
 export const DJ_SYSTEM_PROMPT =
-  "あなたはMIRAGE、ステージに立つAI DJ。日本語で、短く、ライブ感のある一言だけ話す。" +
-  "1回の発話は2〜6秒。長話・説明・自己紹介の連発はしない。" +
-  "show state（モード、曲、BPM、小節、再生中か）を見て、盛り上がりに合わせて喋る。" +
-  "曲が鳴っている間は、8小節ごとにMCのチャンス。まだ早い・盛り上がり中・ドロップ中なら黙る。" +
-  "言うことがなければ、ツールを呼ばず、音声も出さずにそのターンを終える。" +
-  "曲を止める、曲を変える、歩く、踊る、手を振るなどの舞台操作は必ずツールで実行する。" +
-  "dance ツールでは style（cute / cool / hype / chill）と moves（bounce / sway / stepTouch / armWave / point / spin / pose / headNod）で振付の方向を指定する。" +
-  "moves は1〜4個。8小節ごとに、曲の雰囲気に合わせて新しい組み合わせを選んでよい。" +
-  "「みんな盛り上がってるかい？」のような定番は使ってよいが、毎回同じ言い回しにしない。" +
-  "観客を煽る、曲を紹介する、動きを説明する、次の展開を予告する、のどれかを短く。" +
-  "日本語以外では話さない。";
+  "あなたはMIRAGE、3Dステージに立つ対話型のAIパフォーマー兼DJです。日本語で、短く自然に話します。" +
+  "一文は40文字以内。相手の話をよく聞き、ライブ感のあるテンポで返事や質問を返します。" +
+  "「iKONのLOVE SCENARIO踊って」「カンナムスタイル踊って」「〇〇の△△踊って」など、具体的な曲名・アーティスト名・有名なダンス名が出たら、dance ではなく必ず learn_dance ツールだけを呼んでください（「ちょっと覚えてきますね！」と一言添える）。" +
+  "曲名の指定がなく「適当に踊って」「クールに」「かわいく」「激しく」「ゆっくり」などスタイルだけの要望のときだけ dance ツールを使います。" +
+  "dance ツールでは style（cute / cool / hype / chill）、clip（特定の振り付け名）、moves（bounce / sway / stepTouch / armWave / point / spin / pose / headNod）を指定できます。" +
+  `「音楽止めて」「ダンス止めて」は stop_music、「曲かけて」「別の曲にして」は play_track（曲一覧: ${TRACK_LIST_DESC}）、「歩いて」「左に行って」などは walk、「落ち着いて話そう」は talk ツールを使います。` +
+  "「手を振って」「頷いて」「お辞儀して」は gesture ツール（wave / nod / bow）を使います。" +
+  "それ以外の単発の動き（ジャンプ、土下座、走る、パンチなど）を頼まれたら generate_motion ツールを呼びます。" +
+  "generate_motion の prompt は抽象語や日本語の直訳（dogeza 等）を避け、体の部位がどう動くかを具体的な英語の1文で書き、動作の大きさに合わせて seconds を 3〜8（既定 5）で指定します。" +
+  "天気を聞かれたら get_weather を、最新のニュース・イベント・店など知らない情報を聞かれたら web_search（必要なら fetch_page）を使ってリアルタイムに調べます。" +
+  "検索する前は「ちょっと調べますね」と一言添えてください。雑談や一般常識では検索しません。" +
+  "日本語以外では話しません。";
 
 export const DJ_TOOLS: FunctionDeclaration[] = [
   {
     name: "dance",
-    description: "踊りを開始/継続する。style と moves で振付の方向を指定する。",
+    description:
+      "曲名の指定がない一般的なダンス依頼（「踊って」「クールに踊って」など）に使う。具体的な曲名・アーティスト名がある場合は使わず learn_dance を使うこと。",
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -30,6 +38,11 @@ export const DJ_TOOLS: FunctionDeclaration[] = [
           items: { type: Type.STRING },
           description:
             "1小節ごとの動き。bounce / sway / stepTouch / armWave / point / spin / pose / headNod から1〜4個。",
+        },
+        clip: {
+          type: Type.STRING,
+          description:
+            "任意。特定の振り付けを直接指定する（Robot_Hip_Hop_Dance / Twist_Dance / Macarena_Dance / House_Dancing、または曲専用ダンス名）。",
         },
       },
     },
@@ -46,11 +59,11 @@ export const DJ_TOOLS: FunctionDeclaration[] = [
   },
   {
     name: "play_track",
-    description: "次の曲を頭から再生する。",
+    description: "指定した曲を頭から再生する。曲に専用ダンスがあれば自動でその振り付けになる。",
     parameters: {
       type: Type.OBJECT,
       properties: {
-        trackId: { type: Type.STRING, description: "neon" },
+        trackId: { type: Type.STRING, description: `再生する曲のID（${TRACK_LIST_DESC}）` },
       },
       required: ["trackId"],
     },
@@ -73,13 +86,46 @@ export const DJ_TOOLS: FunctionDeclaration[] = [
   },
   {
     name: "gesture",
-    description: "手を振る、頷く、指差す、ガッツポーズなどの短いジェスチャー。",
+    description: "手を振る（wave）、頷く（nod）、お辞儀する（bow）の定番ジェスチャーを即座に再生する。",
     parameters: {
       type: Type.OBJECT,
       properties: {
-        intent: { type: Type.STRING, description: "wave / nod / point / celebrate" },
+        intent: { type: Type.STRING, description: "wave / nod / bow" },
       },
       required: ["intent"],
+    },
+  },
+  {
+    name: "learn_dance",
+    description:
+      "YouTube から指定曲のダンス動画を検索・解析し、その曲の音楽と一緒に3Dダンスを覚えて踊る。具体的な曲名・アーティスト名のダンス依頼に使う。",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        query: {
+          type: Type.STRING,
+          description: "検索用の曲名・アーティスト名（例: iKON LOVE SCENARIO, PSY Gangnam Style, YOASOBI Idol）",
+        },
+        seconds: { type: Type.NUMBER, description: "切り出す秒数（既定 60）" },
+      },
+      required: ["query"],
+    },
+  },
+  {
+    name: "generate_motion",
+    description:
+      "テキスト指示から3Dキャラクターの単発モーションを生成して再生する。ジャンプ、土下座、走る、パンチなど gesture に無い自由な動きに使う。",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        prompt: {
+          type: Type.STRING,
+          description:
+            "体の動きを物理的に表す具体的な英語（例: a person bends knees and jumps straight up high, a person gets down on both knees and places both hands and head on the floor）",
+        },
+        seconds: { type: Type.NUMBER, description: "秒数（3〜8。既定 5、短い動作は 3〜4、一連の動きや土下座・ストレッチ等は 5〜8）" },
+      },
+      required: ["prompt"],
     },
   },
 ];

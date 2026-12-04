@@ -9,8 +9,9 @@ import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import type { FunctionCall } from "@google/genai";
-import { useGeminiLive } from "../hooks/useGeminiLive";
+import { TOOL_DECLARATIONS, useGeminiLive } from "../hooks/useGeminiLive";
 import { DanceAudio } from "./audio";
+import { createStageCamera, updateStageCamera } from "./camera";
 import {
   isDanceMove,
   isDanceStyle,
@@ -19,23 +20,55 @@ import {
   type DanceMove,
   type DanceStyle,
 } from "./dance";
-import { clipForStyle, clipStartOffset, loadMixamoRig, timeScaleForClip } from "./mixamo";
+import { MICHELLE, ROBOT, clipForStyle as mixamoClipForStyle, loadMixamoRig, timeScaleForClip, type RootMotion } from "./mixamo";
+import { createMirageExpressionController, type MirageExpressionController } from "./expression";
 import { toGeneratedClip, type RetargetRest } from "./generated";
-import { DJ_SYSTEM_PROMPT, DJ_TOOLS, buildMcPrompt } from "./mc";
+
+// Mixamo から焼いた style ごとのクリップ（scripts/glb2motion.mjs）
+let lastWarmupMs = 0;
+const triggerSingleGpuWarmup = (cooldownMs = 45_000) => {
+  if (Date.now() - lastWarmupMs < cooldownMs) return;
+  lastWarmupMs = Date.now();
+  void fetch("/api/dance/learn", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ warmup: true }),
+  }).catch(() => {});
+};
+
+const STYLE_MOTION: Record<DanceStyle, string> = {
+  hype: "robot_hip_hop_dance",
+  cool: "twist_dance",
+  cute: "macarena_dance",
+  chill: "house_dancing",
+};
+const styleMotion = (style: DanceStyle): string => STYLE_MOTION[style] ?? "dance";
+// Mixamo 経路（?avatar=mixamo）では元のクリップ名を使う
+const clipForStyle = (style: DanceStyle, mixamo: boolean): string =>
+  mixamo ? mixamoClipForStyle(style) : styleMotion(style);
+const clipStartOffset = (_name: string): number => 0;
+import { takeRootMotion, toClip, type MotionData } from "./motion-clips";
+import { loadVrmRig, type VrmRig } from "./vrm";
+import { DJ_SYSTEM_PROMPT, DJ_TOOLS } from "./mc";
 import {
   MARKS,
   TRACKS,
+  asTrackId,
   sectionAtBar,
   type MarkId,
   type ShowAction,
   type ShowMode,
   type ShowState,
+  type Track,
   type TrackId,
 } from "./show";
 
 
 const PLATFORM_TOP = 0.14;
+/** 生成モーションで移動できる半径（ステージ天板は半径 2.05m） */
+const STAGE_LIMIT = 1.7;
 const BASE_BPM = TRACKS.neon.bpm;
+const STAGE_TOOLS = [...DJ_TOOLS, ...TOOL_DECLARATIONS];
 
 type StageApi = {
   start: () => void;
@@ -46,13 +79,14 @@ type StageApi = {
   playTrack: (trackId: TrackId) => void;
   walkTo: (mark: MarkId) => void;
   talk: () => void;
-  dance: (input: { bpm?: number; energy?: number; style?: DanceStyle; moves?: DanceMove[] }) => void;
+  dance: (input: { bpm?: number; energy?: number; style?: DanceStyle; moves?: DanceMove[]; clip?: string }) => void;
   gesture: (intent: string) => void;
   generateMotion: (prompt: string, seconds?: number) => Promise<void>;
+  learnDance: (query: string, seconds?: number) => Promise<void>;
   getState: () => ShowState;
 };
 
-const GESTURES = ["wave", "nod", "point", "celebrate"] as const;
+const GESTURES = ["wave", "nod", "bow", "point", "celebrate"] as const;
 type GestureIntent = (typeof GESTURES)[number];
 
 function asMark(value: unknown): MarkId {
@@ -74,8 +108,16 @@ export function DanceStage() {
   const startedRef = useRef(false);
   const [started, setStarted] = useState(false);
   const [muted, setMuted] = useState(false);
+  const [camFixed, setCamFixed] = useState(false);
+  const camFixedRef = useRef(false);
+  camFixedRef.current = camFixed;
   const [clipLabel, setClipLabel] = useState("IDLE");
   const [generating, setGenerating] = useState(false);
+  const [motionPrompt, setMotionPrompt] = useState("");
+  const [motionSeconds, setMotionSeconds] = useState(5);
+  const [promptMode, setPromptMode] = useState<"dance" | "motion">("dance");
+  const [learnedSource, setLearnedSource] = useState<{ title: string; url: string } | null>(null);
+  const [lastMotion, setLastMotion] = useState("");
   const [mcLine, setMcLine] = useState("");
   const [mcError, setMcError] = useState<string | null>(null);
   const [show, setShow] = useState<ShowState>({
@@ -108,6 +150,7 @@ export function DanceStage() {
           energy: action.energy,
           style: action.style,
           moves: action.moves,
+          clip: action.clip,
         });
         api.setDucked(false);
         break;
@@ -152,6 +195,7 @@ export function DanceStage() {
             energy: typeof args.energy === "number" ? args.energy : undefined,
             style: isDanceStyle(args.style) ? args.style : undefined,
             moves,
+            clip: typeof args.clip === "string" && args.clip.trim() ? args.clip.trim() : undefined,
           });
           break;
         }
@@ -164,7 +208,7 @@ export function DanceStage() {
         case "play_track":
           applyAction({
             type: "playTrack",
-            trackId: "neon",
+            trackId: asTrackId(args.trackId),
           });
           break;
         case "walk":
@@ -179,8 +223,28 @@ export function DanceStage() {
           applyAction({ type: "gesture", intent });
           break;
         }
+        case "learn_dance": {
+          const query = String(args.query ?? "").trim();
+          const seconds = typeof args.seconds === "number" ? args.seconds : 60;
+          if (!query) return { error: "query is required" };
+          setLastMotion(`LEARN: ${query}`);
+          setGenerating(true);
+          setClipLabel("LEARNING…");
+          void apiRef.current?.learnDance(query, seconds).finally(() => setGenerating(false));
+          return { output: "learning dance from video" };
+        }
+        case "generate_motion": {
+          const prompt = String(args.prompt ?? "").trim();
+          const seconds = typeof args.seconds === "number" ? Math.max(2, Math.min(10, args.seconds)) : 5;
+          if (!prompt) return { error: "prompt is required" };
+          setLastMotion(prompt);
+          setGenerating(true);
+          void apiRef.current?.generateMotion(prompt, seconds).finally(() => setGenerating(false));
+          return { output: "generating motion" };
+        }
         default:
-          return { error: `unknown tool: ${call.name}` };
+          // 天気・Web検索・ページ取得は useGeminiLive の組み込みハンドラへフォールバック
+          return null;
       }
       return { output: "ok" };
     },
@@ -188,10 +252,13 @@ export function DanceStage() {
   );
 
   const gemini = useGeminiLive({
-    capture: false,
+    capture: true,
     systemPrompt: DJ_SYSTEM_PROMPT,
-    tools: DJ_TOOLS,
+    tools: STAGE_TOOLS,
     onToolCall: handleMcTool,
+    onInputText: () => {
+      setMcLine("");
+    },
     onOutputText: (text) => {
       if (!text.trim()) return;
       setMcLine((prev) => (prev + text).slice(-180));
@@ -199,27 +266,10 @@ export function DanceStage() {
     onError: (e) => setMcError(e.message),
   });
 
-  const askMc = useCallback(
-    (text: string) => {
-      setMcLine("");
-      gemini.prompt(text);
-    },
-    [gemini.prompt],
-  );
-
   useEffect(() => {
     apiRef.current?.setDucked(gemini.state === "speaking" || show.mode === "talk");
   }, [gemini.state, show.mode]);
 
-  useEffect(() => {
-    if (show.mode !== "talk" || gemini.state !== "listening") return;
-    const timer = window.setTimeout(() => {
-      if (showRef.current.mode === "talk") applyAction({ type: "dance" });
-    }, 4000);
-    return () => window.clearTimeout(timer);
-  }, [show.mode, gemini.state, applyAction]);
-
-  const lastBarRef = useRef(-1);
   useEffect(() => {
     if (!started) return;
     const timer = window.setInterval(() => {
@@ -238,23 +288,9 @@ export function DanceStage() {
           prev.energy === state.energy;
         return same ? prev : { ...prev, ...state };
       });
-      if (!state.playing) return;
-      if (state.bar > 0 && state.bar % 8 === 0 && state.bar !== lastBarRef.current) {
-        lastBarRef.current = state.bar;
-        if (gemini.state === "listening") askMc(buildMcPrompt(state));
-      }
     }, 350);
     return () => window.clearInterval(timer);
-  }, [started, gemini.state, askMc]);
-
-  const openingSentRef = useRef(false);
-  useEffect(() => {
-    if (!started || openingSentRef.current || gemini.state !== "listening") return;
-    openingSentRef.current = true;
-    askMc(
-      `${buildMcPrompt(showRef.current, true)}\nショーが始まった。観客に短く挨拶して、dance ツールで踊りを開始して。`,
-    );
-  }, [started, gemini.state, askMc]);
+  }, [started]);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -348,7 +384,15 @@ export function DanceStage() {
 
     // ライト
     scene.add(new THREE.HemisphereLight(0x9fc6ff, 0x05060a, 0.4));
-    const key = new THREE.DirectionalLight(0xdfe8ff, 1.1);
+    // 顔と肌を青白くせず血色よく見せるための柔らかい暖色ポートレートフィル
+    const faceFill = new THREE.DirectionalLight(0xfff1e2, 0.75);
+    faceFill.position.set(0.3, 2.2, 3.0);
+    scene.add(faceFill);
+    // 黒髪・黒衣装の輪郭を暗いステージ背景からくっきり浮かび上がらせるリムライト
+    const rimLight = new THREE.DirectionalLight(0xcfe2ff, 1.35);
+    rimLight.position.set(-1.5, 3.0, -3.2);
+    scene.add(rimLight);
+    const key = new THREE.DirectionalLight(0xdfe8ff, 1.0);
     key.position.set(2.5, 5.5, 3.5);
     key.castShadow = true;
     key.shadow.mapSize.set(1024, 1024);
@@ -416,7 +460,16 @@ export function DanceStage() {
     scene.add(robotRoot);
 
     let mixer: THREE.AnimationMixer | null = null;
-    let retarget: RetargetRest | null = null;
+    let vrmRig: VrmRig | null = null;
+    let mirageExpr: MirageExpressionController | null = null;
+    let mixamoRetarget: RetargetRest | null = null;
+    let mixamoToClip:
+      | ((name: string, motion: MotionData) => { clip: THREE.AnimationClip; root: RootMotion | null })
+      | null = null;
+    let mixamoHipsHeight = 0.95;
+    let generatedSeq = 0;
+    // 生成モーションの前後左右・上下移動。再生中は毎フレーム robotRoot へ反映する
+    let generatedRoot: { root: RootMotion; startX: number; startZ: number; yaw: number; hipsHeight: number } | null = null;
     const actions = new Map<string, THREE.AnimationAction>();
     let current: THREE.AnimationAction | null = null;
     let generatedAction: THREE.AnimationAction | null = null;
@@ -429,6 +482,20 @@ export function DanceStage() {
     let autoDance = false;
     let justRestarted = false;
     let styleOverride: DanceStyle | null = null;
+    let clipOverride: string | null = null;
+    type LearnedStream = {
+      id: string;
+      token: number;
+      headChunks: number[];
+      chunkSec: number;
+      numChunks: number;
+      activeChunk: number;
+      loaded: Map<number, string>;
+      roots: Map<number, RootMotion>;
+      baseHipsY: number;
+    };
+    let learnedStream: LearnedStream | null = null;
+    let learnedToken = 0;
     let sectionStartBar = -1;
     type PendingAction = { kind: "stop" | "play" | "dance"; run: () => void };
     let pendingAtBar: PendingAction | null = null;
@@ -436,6 +503,7 @@ export function DanceStage() {
     let startedAt = -1;
     let baseRadius = 4.2;
     let stageX = 0;
+    let stageY = 0;
     let stageZ = 0;
     let baseYaw = 0;
 
@@ -448,6 +516,11 @@ export function DanceStage() {
     // クリップ1周が整数小節になる再生速度。ループの継ぎ目を小節頭に戻す土台。
     const syncSpeed = () => {
       if (!current) return;
+      // 動画から学習したダンスは原曲 MP3 と等速（1.0）で同期させる
+      if (current.getClip().name.startsWith("learned_")) {
+        current.timeScale = 1;
+        return;
+      }
       current.timeScale = timeScaleForClip(current.getClip(), audio.bpm);
     };
 
@@ -472,11 +545,33 @@ export function DanceStage() {
     };
 
     // 生成モーションは1回だけ再生し、次の小節頭でセクションのダンスへ戻す。
-    const playGenerated = (joints: number[][][], label: string) => {
-      if (!mixer || !retarget) return;
+    const playGenerated = (motion: MotionData & { positions?: number[][][] }, label: string) => {
+      if (!mixer || (!vrmRig && !mixamoRetarget)) {
+        console.warn("stage is not ready for generated motion");
+        setClipLabel("STAGE LOADING");
+        return;
+      }
       try {
         // shortcut: 生成のたびに clip が mixer に残る。連打で問題になったら finished で uncacheClip する。
-        const action = mixer.clipAction(toGeneratedClip("generated", joints, retarget));
+        const clipName = `generated_${++generatedSeq}`;
+        let clip: THREE.AnimationClip;
+        if (vrmRig) {
+          clip = toClip(clipName, motion, vrmRig.nodeName, vrmRig.hipsHeight, vrmRig.flip);
+          takeRootMotion(clip, vrmRig.nodeName("hips") ?? "");
+          generatedRoot = null;
+        } else if (mixamoToClip && motion.tracks) {
+          const out = mixamoToClip(clipName, motion);
+          clip = out.clip;
+          generatedRoot = out.root
+            ? { root: out.root, startX: stageX, startZ: stageZ, yaw: baseYaw, hipsHeight: mixamoHipsHeight }
+            : null;
+        } else if (motion.positions) {
+          clip = toGeneratedClip(clipName, motion.positions, mixamoRetarget!, 20);
+          generatedRoot = null;
+        } else {
+          throw new Error("no motion data for this avatar");
+        }
+        const action = mixer.clipAction(clip);
         action.reset();
         action.setLoop(THREE.LoopOnce, 1);
         action.clampWhenFinished = true;
@@ -497,7 +592,8 @@ export function DanceStage() {
     // 小節ごとにセクションを引き、ダンスクリップを小節頭で切り替える。
     // MC の style 指定は、そのセクションの間だけ上書きとして使う。
     const applySection = (bar: number, override?: DanceStyle) => {
-      const section = sectionAtBar(TRACKS[audio.track], bar);
+      const track: Track = TRACKS[audio.track];
+      const section = sectionAtBar(track, bar);
       if (section.startBar !== sectionStartBar) {
         sectionStartBar = section.startBar;
         styleOverride = null;
@@ -506,7 +602,8 @@ export function DanceStage() {
       const style = styleOverride ?? section.style;
       danceCue = { ...danceCue, style, energy: section.energy };
       if (mode !== "dance" || walkTarget) return;
-      const clip = clipForStyle(style);
+      const preferred = clipOverride ?? track.danceClip ?? null;
+      const clip = preferred && actions.has(preferred) ? preferred : clipForStyle(style, mixamoRetarget !== null);
       baseClip = clip;
       desiredClip = clip;
       fadeTo(clip, true);
@@ -535,25 +632,80 @@ export function DanceStage() {
       return value + delta * (1 - Math.exp(-rate * dt));
     };
 
-    // Mixamo: Michelle + モーションキャプチャのダンスクリップ。
-    const loader = new GLTFLoader();
-    loadMixamoRig(loader)
-      .then((rig) => {
-        if (disposed) return;
-        robotRoot.add(rig.model);
-        mixer = rig.mixer;
-        retarget = rig.retarget;
-        mixer.addEventListener("finished", (event) => {
-          if (event.action === generatedAction) {
-            generatedPlaying = false;
-            generatedAction = null;
-            setClipLabel(mode === "dance" ? "DANCE" : mode === "walk" ? "WALK" : mode === "talk" ? "TALK" : "IDLE");
-          }
-        });
-        for (const [name, action] of rig.actions) actions.set(name, action);
-        fadeTo(desiredClip);
-      })
-      .catch((error) => console.error("MIXAMO load failed", error));
+    // ステージを開いた時点では c0 用の 1 台だけ裏でウォームアップ
+    triggerSingleGpuWarmup(60_000);
+
+    // Modal のコールドスタート（約85秒）を来場者の操作前に済ませておく
+    const motionUrl = process.env.NEXT_PUBLIC_MOTION_URL;
+    if (motionUrl) {
+      void fetch(motionUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text: "a person standing", seconds: 2 }),
+        signal: AbortSignal.timeout(240_000),
+      }).catch(() => {});
+    }
+
+    const onGeneratedFinished = (event: { action: THREE.AnimationAction }) => {
+      if (event.action !== generatedAction) return;
+      generatedPlaying = false;
+      generatedAction = null;
+      generatedRoot = null; // 立ち位置は移動後の場所のまま
+      stageY = 0;
+      // clampWhenFinished のままだと最後のポーズで固まる。終わったら元のクリップへ戻す。
+      if (mode === "dance" && !walkTarget) applySection(audio.getPhase().bar);
+      else fadeTo(baseClip);
+      const finishedClip = event.action.getClip();
+      // クロスフェード（0.28秒）中に uncache するとウェイトが抜けてバインドポーズ（横向き）が混ざるため、完了後に解放する
+      if (finishedClip.name.startsWith("generated_")) {
+        window.setTimeout(() => {
+          if (disposed) return;
+          mixer?.uncacheAction(finishedClip);
+          mixer?.uncacheClip(finishedClip);
+        }, 450);
+      }
+      setClipLabel(mode === "dance" ? "DANCE" : mode === "walk" ? "WALK" : mode === "talk" ? "TALK" : "IDLE");
+    };
+
+    // 既定は MIRAGE オリジナル (mirage_final.glb) / ?avatar=michelle / ?avatar=robot / ?avatar=vrm
+    const avatar = new URLSearchParams(window.location.search).get("avatar") ?? "mixamo";
+    if (avatar !== "vrm") {
+      const charDef = avatar === "robot" ? ROBOT : avatar === "michelle" ? MICHELLE : undefined;
+      loadMixamoRig(new GLTFLoader(), charDef)
+        .then((rig) => {
+          if (disposed) return;
+          robotRoot.add(rig.model);
+          mirageExpr = createMirageExpressionController(rig.model);
+          mixer = rig.mixer;
+          mixamoRetarget = rig.retarget;
+          mixamoToClip = rig.toMotionClip;
+          mixamoHipsHeight = rig.hipsHeight;
+          mixer.addEventListener("finished", onGeneratedFinished);
+          for (const [name, action] of rig.actions) actions.set(name, action);
+          fadeTo(desiredClip);
+        })
+        .catch((error) => console.error("Mixamo load failed", error));
+    } else {
+      // 先生の実装と同じ経路: VRM + /motions/*.json（正規化ボーンの回転トラック）。
+      loadVrmRig()
+        .then((rig) => {
+          if (disposed) return;
+          robotRoot.add(rig.model);
+          mirageExpr = createMirageExpressionController(rig.model);
+          mixer = rig.mixer;
+          vrmRig = rig;
+          mixer.addEventListener("finished", onGeneratedFinished);
+          for (const [name, action] of rig.actions) actions.set(name, action);
+          const idle = rig.actions.get("idle");
+          const walking = rig.actions.get("walking");
+          const talking = rig.actions.get("talking1");
+          if (idle) actions.set("Idle", idle);
+          if (walking) actions.set("Walking", walking);
+          if (talking) actions.set("TALK", talking);
+          fadeTo(desiredClip);
+        })
+        .catch((error) => console.error("VRM load failed", error));
+    }
 
     const setClip = (clip: string, bpm: number) => {
       if (clip === "Dance") {
@@ -591,10 +743,9 @@ export function DanceStage() {
 
     apiRef.current = {
       start: () => {
-        void audio.start("neon").catch(() => {});
         pendingAtBar = null;
         justRestarted = false;
-        autoDance = true;
+        autoDance = false;
         styleOverride = null;
         sectionStartBar = -1;
         baseClip = "Idle";
@@ -608,6 +759,8 @@ export function DanceStage() {
       setDucked: (d) => audio.setDucked(d),
       stopMusic: (fadeBars = 1) => {
         const stop = () => {
+          learnedStream = null;
+          learnedToken++;
           audio.stop(fadeBars);
           autoDance = false;
           styleOverride = null;
@@ -625,8 +778,11 @@ export function DanceStage() {
       playTrack: (trackId) => {
         const play = (insideBar: boolean) => {
           if (insideBar) justRestarted = true;
+          learnedStream = null;
+          learnedToken++;
           autoDance = true;
           styleOverride = null;
+          clipOverride = null;
           sectionStartBar = -1;
           if (!walkTarget && mode !== "talk") {
             baseClip = "Idle";
@@ -650,6 +806,8 @@ export function DanceStage() {
       },
       talk: () => {
         if (pendingAtBar?.kind === "dance") pendingAtBar = null;
+        learnedStream = null;
+        learnedToken++;
         walkTarget = null;
         audio.setDucked(true);
         autoDance = false;
@@ -662,6 +820,8 @@ export function DanceStage() {
         const apply = () => {
           walkTarget = null;
           if (typeof input.bpm === "number") audio.setBpm(input.bpm);
+          if (input.clip !== undefined) clipOverride = input.clip;
+          else if (input.style) clipOverride = null;
           danceCue = mergeDanceCue(danceCue, {
             style: input.style,
             energy: input.energy,
@@ -687,26 +847,188 @@ export function DanceStage() {
         if (audio.playing) pendingAtBar = { kind: "dance", run: apply };
         else apply();
       },
-      gesture: (_intent) => {
-        // MC のジェスチャーは今はダンスを止めない。Live 再接続時に専用クリップを足す。
+      gesture: (intent) => {
+        const action = actions.get(intent);
+        if (!action) return;
+        action.reset();
+        action.setLoop(THREE.LoopOnce, 1);
+        action.clampWhenFinished = true;
+        action.enabled = true;
+        action.setEffectiveWeight(1);
+        action.timeScale = 1;
+        action.play();
+        if (current && current !== action) current.crossFadeTo(action, 0.25, false);
+        else if (!current) action.fadeIn(0.25);
+        current = action;
+        generatedAction = action;
+        generatedPlaying = true;
+        generatedRoot = null;
+        stageY = 0;
       },
-      generateMotion: async (prompt, seconds = 2) => {
+      learnDance: async (query, _seconds = 30) => {
+        const myToken = ++learnedToken;
+        learnedStream = null;
+        try {
+          if (!mixer || (!vrmRig && !mixamoToClip)) throw new Error("stage is not ready");
+          const firstChunkSec = 7.5;
+          const chunkSec = 10;
+          setClipLabel("LEARNING 0%…");
+          const registerChunk = async (
+            id: string,
+            chunkIdx: number,
+            motionUrl: string,
+            rootsMap?: Map<number, RootMotion>,
+          ) => {
+            const clipName = `learned_${id}_c${chunkIdx}`;
+            if (!actions.has(clipName) || (rootsMap && !rootsMap.has(chunkIdx))) {
+              const mRes = await fetch(motionUrl);
+              if (!mRes.ok) throw new Error(`motion HTTP ${mRes.status}`);
+              const motion = (await mRes.json()) as MotionData;
+              if (vrmRig) {
+                const clip = toClip(clipName, motion, vrmRig.nodeName, vrmRig.hipsHeight, vrmRig.flip);
+                if (!actions.has(clipName)) actions.set(clipName, mixer!.clipAction(clip));
+              } else {
+                const out = mixamoToClip!(clipName, motion);
+                if (!actions.has(clipName)) actions.set(clipName, mixer!.clipAction(out.clip));
+                if (out.root && rootsMap) rootsMap.set(chunkIdx, out.root);
+              }
+            }
+            return clipName;
+          };
+
+          // 1. 初回: フル MP3 ＋ チャンク 0（0〜10秒）を取得して即スタート
+          const res = await fetch("/api/dance/learn", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ query, chunk: 0, firstChunkSec, chunkSec }),
+            signal: AbortSignal.timeout(360_000),
+          });
+          const data = (await res.json()) as {
+            ok?: boolean;
+            id?: string;
+            title?: string;
+            sourceUrl?: string;
+            motionUrl?: string;
+            audioUrl?: string;
+            firstChunkSec?: number;
+            headChunks?: number[];
+            chunkSec?: number;
+            numChunks?: number;
+            workerCount?: number;
+            error?: string;
+          };
+          if (disposed || learnedToken !== myToken) return;
+          if (!res.ok || !data.ok || !data.motionUrl || !data.audioUrl || !data.id) {
+            throw new Error(data.error ?? `HTTP ${res.status}`);
+          }
+          if (data.sourceUrl) {
+            setLearnedSource({ title: data.title ?? query, url: data.sourceUrl });
+          }
+
+          const songId = data.id;
+          const actualFirstChunkSec = data.firstChunkSec ?? firstChunkSec;
+          const actualChunkSec = data.chunkSec ?? chunkSec;
+          const headChunks =
+            Array.isArray(data.headChunks) && data.headChunks.length > 0
+              ? data.headChunks
+              : [actualFirstChunkSec];
+          const numChunks = Math.max(1, data.numChunks ?? 1);
+          const rootsMap = new Map<number, RootMotion>();
+          const clipName0 = await registerChunk(songId, 0, data.motionUrl, rootsMap);
+          if (disposed || learnedToken !== myToken) return;
+
+          // チャンク 0 の立ち腰高（上位 80% 分位）を基準にし、膝曲げ沈み込み＆ジャンプの上下バウンスを自然に再現
+          const r0 = rootsMap.get(0);
+          let baseHipsY = 0.96;
+          if (r0 && r0.y.length > 0) {
+            const sortedY = [...r0.y].sort((a, b) => a - b);
+            baseHipsY = sortedY[Math.floor(sortedY.length * 0.8)] ?? 0.96;
+          }
+
+          const stream: LearnedStream = {
+            id: songId,
+            token: myToken,
+            headChunks,
+            chunkSec: actualChunkSec,
+            numChunks,
+            activeChunk: 0,
+            loaded: new Map([[0, clipName0]]),
+            roots: rootsMap,
+            baseHipsY,
+          };
+          learnedStream = stream;
+
+          walkTarget = null;
+          generatedPlaying = false;
+          generatedAction = null;
+          generatedRoot = null;
+          stageY = 0;
+          autoDance = false;
+          clipOverride = clipName0;
+          baseClip = clipName0;
+          desiredClip = clipName0;
+          await audio.playUrl(data.audioUrl, true);
+          if (disposed || learnedToken !== myToken) return;
+          fadeTo(clipName0);
+          setMode("dance");
+          const shortTitle = (data.title ?? query).slice(0, 22).toUpperCase();
+          setClipLabel(numChunks > 1 ? `${shortTitle} [1/${numChunks}]` : shortTitle);
+
+          // 2. 裏ではサーバー側バッチが 10 並列で c1..numChunks-1 を一斉抽出中。
+          //    ブラウザ側は c1, c2, c3... の厳密な再生順で完了次第すぐ受け取って登録する。
+          const slotCount = Math.min(6, Math.max(0, numChunks - 1));
+          let nextChunk = 1;
+          const runWorker = async () => {
+            while (true) {
+              if (disposed || learnedToken !== myToken) return;
+              if (nextChunk >= numChunks) return;
+              const targetK = nextChunk++;
+              try {
+                const cRes = await fetch("/api/dance/learn", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({
+                    id: songId,
+                    chunk: targetK,
+                    firstChunkSec: actualFirstChunkSec,
+                    chunkSec: actualChunkSec,
+                    worker: targetK,
+                  }),
+                  signal: AbortSignal.timeout(360_000),
+                });
+                const cData = (await cRes.json()) as { ok?: boolean; motionUrl?: string; error?: string };
+                if (disposed || learnedToken !== myToken) return;
+                if (!cRes.ok || !cData.ok || !cData.motionUrl) continue;
+                const cName = await registerChunk(songId, targetK, cData.motionUrl, stream.roots);
+                if (disposed || learnedToken !== myToken) return;
+                stream.loaded.set(targetK, cName);
+                setClipLabel(`${shortTitle} [${stream.loaded.size}/${numChunks}]`);
+              } catch (err) {
+                console.warn(`prefetch chunk ${targetK} failed`, err);
+              }
+            }
+          };
+          void Promise.all(Array.from({ length: slotCount }, () => runWorker()));
+        } catch (error) {
+          console.error("learn_dance failed", error);
+          setClipLabel("LEARN FAILED");
+        }
+      },
+      generateMotion: async (prompt, seconds = 5) => {
         const url = process.env.NEXT_PUBLIC_MOTION_URL;
         try {
-          // Modal はアイドル後に落ちる。コールドスタートは十数秒かかるので、待ちすぎたら失敗として出す。
-          const response = await (url
-            ? fetch(url, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ text: prompt, seconds, format: "joints" }),
-                signal: AbortSignal.timeout(90_000),
-              })
-            : fetch("/motion/partlock-walk-joints.json"));
+          if (!url) throw new Error("NEXT_PUBLIC_MOTION_URL is not set");
+          // Modal はアイドル後に落ちる。フルモデルのコールドスタートは約95秒なので、長めに待つ。
+          const response = await fetch(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ text: prompt, seconds, format: "joints" }),
+            signal: AbortSignal.timeout(180_000),
+          });
           if (!response.ok) throw new Error(`HTTP ${response.status}`);
-          const data = (await response.json()) as { positions?: number[][][] };
-          const positions = data?.positions;
-          if (!Array.isArray(positions) || positions.length === 0) throw new Error("no positions");
-          playGenerated(positions, "GENERATED");
+          const data = (await response.json()) as MotionData;
+          if (!data?.tracks || !data.duration) throw new Error("no tracks");
+          playGenerated(data, "GENERATED");
         } catch (error) {
           console.error("generate_motion failed", error);
           setClipLabel("GENERATE FAILED");
@@ -746,12 +1068,14 @@ export function DanceStage() {
     window.addEventListener("resize", resize);
 
     const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const stageCam = createStageCamera();
     const startedMs = performance.now();
     let lastMs = startedMs;
     let raf = 0;
     const animate = (nowMs: number) => {
       raf = requestAnimationFrame(animate);
-      const dt = Math.min((nowMs - lastMs) / 1000, 0.05);
+      // 0.05 だと低fpsの環境でモーションが実時間より遅れる（曲とズレる）。0.25 まで許す。
+      const dt = Math.min((nowMs - lastMs) / 1000, 0.25);
       lastMs = nowMs;
       const t = (nowMs - startedMs) / 1000;
 
@@ -778,10 +1102,109 @@ export function DanceStage() {
         baseYaw = smoothAngle(baseYaw, 0, dt, 3);
       }
 
-      mixer?.update(dt);
+      // フル尺ダンスの自転車操業チャンク切り替え（音楽の再生時刻に合わせて音ズレなく繋ぐ）
+      if (learnedStream && mode === "dance" && audio.playing && !generatedPlaying && !walkTarget) {
+        const tAudio = audio.getPlaybackTime();
+        let targetChunk = 0;
+        let chunkStart = 0;
+        let acc = 0;
+        let foundInHead = false;
+        for (let i = 0; i < learnedStream.headChunks.length; i++) {
+          const len = learnedStream.headChunks[i];
+          if (tAudio < acc + len) {
+            targetChunk = i;
+            chunkStart = acc;
+            foundInHead = true;
+            break;
+          }
+          acc += len;
+        }
+        if (!foundInHead) {
+          const extra = Math.floor((tAudio - acc) / learnedStream.chunkSec);
+          targetChunk = Math.min(learnedStream.numChunks - 1, learnedStream.headChunks.length + extra);
+          chunkStart = acc + (targetChunk - learnedStream.headChunks.length) * learnedStream.chunkSec;
+        }
+        if (targetChunk !== learnedStream.activeChunk) {
+          const nextClip = learnedStream.loaded.get(targetChunk);
+          if (nextClip) {
+            learnedStream.activeChunk = targetChunk;
+            clipOverride = nextClip;
+            baseClip = nextClip;
+            desiredClip = nextClip;
+            fadeTo(nextClip);
+            if (current) current.time = Math.max(0, tAudio - chunkStart);
+          } else {
+            const bridgeClip = clipForStyle("chill", mixamoRetarget !== null);
+            if (current && current.getClip().name !== bridgeClip) {
+              clipOverride = bridgeClip;
+              baseClip = bridgeClip;
+              desiredClip = bridgeClip;
+              fadeTo(bridgeClip, true);
+            }
+          }
+        }
+        // 学習ダンスの腰の上下バウンス＆左右・前後重心移動（体重移動）を robotRoot へ滑らかに反映！
+        const isPlayingLearned = Boolean(current && current.getClip().name.startsWith("learned_"));
+        const activeRoot = isPlayingLearned ? learnedStream.roots.get(learnedStream.activeChunk) : undefined;
+        if (activeRoot && current && activeRoot.times.length > 1) {
+          const cTime = current.time;
+          const n = activeRoot.times.length;
+          let idx = 0;
+          while (idx < n - 2 && activeRoot.times[idx + 1] < cTime) idx++;
+          const t0 = activeRoot.times[idx];
+          const t1 = activeRoot.times[Math.min(idx + 1, n - 1)];
+          const a = t1 > t0 ? THREE.MathUtils.clamp((cTime - t0) / (t1 - t0), 0, 1) : 0;
+          const j = Math.min(idx + 1, n - 1);
+          // チャンク内の平均位置を差し引いてステージ中央に収めつつ、ステップ・体重移動のダイナミクスを 100% 再現
+          const meanX = activeRoot.x.reduce((s, v) => s + v, 0) / n;
+          const meanZ = activeRoot.z.reduce((s, v) => s + v, 0) / n;
+          const rawX = activeRoot.x[idx] + (activeRoot.x[j] - activeRoot.x[idx]) * a - meanX;
+          const rawY = activeRoot.y[idx] + (activeRoot.y[j] - activeRoot.y[idx]) * a - learnedStream.baseHipsY;
+          const rawZ = activeRoot.z[idx] + (activeRoot.z[j] - activeRoot.z[idx]) * a - meanZ;
+          const targetX = THREE.MathUtils.clamp(rawX * mixamoHipsHeight * 0.85, -1.1, 1.1);
+          const targetY = THREE.MathUtils.clamp(rawY * mixamoHipsHeight * 0.95, -0.32, 0.45);
+          const targetZ = THREE.MathUtils.clamp(rawZ * mixamoHipsHeight * 0.55, -0.75, 0.75);
+          const follow = 1 - Math.exp(-22 * dt);
+          stageX += (targetX - stageX) * follow;
+          stageY += (targetY - stageY) * follow;
+          stageZ += (targetZ - stageZ) * follow;
+        }
+      }
 
-      robotRoot.position.set(stageX, PLATFORM_TOP, stageZ);
+      mixer?.update(dt);
+      // 生成モーションの前進・横移動・上下移動（ジャンプ）を robotRoot へ反映
+      if (generatedRoot && generatedAction) {
+        const { root, startX, startZ, yaw, hipsHeight } = generatedRoot;
+        const time = generatedAction.time;
+        const n = root.times.length;
+        let i = 0;
+        while (i < n - 2 && root.times[i + 1] < time) i++;
+        const t0 = root.times[i];
+        const t1 = root.times[Math.min(i + 1, n - 1)];
+        const a = t1 > t0 ? THREE.MathUtils.clamp((time - t0) / (t1 - t0), 0, 1) : 0;
+        const j = Math.min(i + 1, n - 1);
+        const lx = (root.x[i] + (root.x[j] - root.x[i]) * a) * hipsHeight;
+        const ly = (root.y[i] + (root.y[j] - root.y[i]) * a - root.y[0]) * hipsHeight;
+        const lz = (root.z[i] + (root.z[j] - root.z[i]) * a) * hipsHeight;
+        const cos = Math.cos(yaw);
+        const sin = Math.sin(yaw);
+        let nx = startX + lx * cos + lz * sin;
+        let nz = startZ - lx * sin + lz * cos;
+        const r = Math.hypot(nx, nz);
+        if (r > STAGE_LIMIT) {
+          nx *= STAGE_LIMIT / r;
+          nz *= STAGE_LIMIT / r;
+        }
+        stageX = nx;
+        stageY = Math.max(ly, -0.8);
+        stageZ = nz;
+      }
+      // three-vrm: 正規化ボーンを実際のボーンへ反映する
+      vrmRig?.vrm.update(dt);
+
+      robotRoot.position.set(stageX, PLATFORM_TOP + stageY, stageZ);
       robotRoot.rotation.y = baseYaw;
+      mirageExpr?.update(dt, t, mode, pulse, camera);
 
       contactShadow.position.x = robotRoot.position.x;
       contactShadow.position.z = robotRoot.position.z;
@@ -796,10 +1219,18 @@ export function DanceStage() {
 
       const intro = startedAt < 0 ? 0 : Math.min(1, (nowMs / 1000 - startedAt) / 1.6);
       const ease = 1 - Math.pow(1 - intro, 3);
-      const radius = baseRadius + (1 - ease) * 1.8;
-      const angle = reduceMotion ? 0 : Math.sin(t * 0.12) * 0.22;
-      camera.position.set(Math.sin(angle) * radius, 1.72, Math.cos(angle) * radius);
-      camera.lookAt(0, 1.02, 0);
+      updateStageCamera(camera, stageCam, {
+        dt,
+        mode,
+        fixed: camFixedRef.current,
+        reduceMotion,
+        baseRadius,
+        introEase: ease,
+        pulse,
+        targetX: stageX,
+        targetY: stageY,
+        targetZ: stageZ,
+      });
 
       composer.render();
     };
@@ -831,14 +1262,29 @@ export function DanceStage() {
     };
   }, []);
 
+  const talkConnected = gemini.state === "listening" || gemini.state === "speaking";
+  const talkConnecting = gemini.state === "connecting";
+
   const startSession = () => {
     if (startedRef.current) return;
     startedRef.current = true;
     setStarted(true);
     setMcError(null);
     setClipLabel("IDLE");
-    setShow((s) => ({ ...s, mode: "idle", playing: true }));
+    setShow((s) => ({ ...s, mode: "idle", playing: false }));
+    triggerSingleGpuWarmup(45_000);
     apiRef.current?.start();
+    void gemini.connect().catch((e) => setMcError((e as Error).message));
+  };
+
+  const toggleTalk = () => {
+    setMcError(null);
+    if (talkConnected || talkConnecting) {
+      gemini.disconnect();
+    } else {
+      triggerSingleGpuWarmup(45_000);
+      void gemini.connect().catch((e) => setMcError((e as Error).message));
+    }
   };
 
   const toggleMute = () => {
@@ -846,6 +1292,23 @@ export function DanceStage() {
     setMuted(value);
     apiRef.current?.setMuted(value);
     gemini.setMuted(value);
+  };
+
+  // テキストで「何をしてほしいか」を指示する（曲で踊る / 単発の動きを作る）
+  const sendMotion = async (event: React.FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const text = motionPrompt.trim();
+    if (!text || generating) return;
+    setGenerating(true);
+    setLastMotion(text);
+    const isDanceReq = promptMode === "dance" || /^https?:\/\//i.test(text) || /踊って|ダンス/.test(text);
+    if (isDanceReq) {
+      const cleaned = text.replace(/(を|で)?(踊って|ダンスして)(ください|ね)?$/u, "").trim() || text;
+      await apiRef.current?.learnDance(cleaned);
+    } else {
+      await apiRef.current?.generateMotion(text, motionSeconds);
+    }
+    setGenerating(false);
   };
 
   const mcText = cleanMc(mcLine);
@@ -872,8 +1335,20 @@ export function DanceStage() {
         <div className="dj-top-right">
           <span className="dj-live">
             <i />
-            LIVE
+            {gemini.state === "speaking"
+              ? "SPEAKING"
+              : gemini.state === "listening"
+                ? "LISTENING"
+                : "LIVE"}
           </span>
+          <button
+            className="dj-icon"
+            onClick={toggleTalk}
+            disabled={talkConnecting}
+            aria-label={talkConnected ? "会話を終了" : "会話を開始"}
+          >
+            {talkConnecting ? "CONNECTING…" : talkConnected ? "MIC ON" : "MIC OFF"}
+          </button>
           <button
             className="dj-icon"
             onClick={async () => {
@@ -883,7 +1358,7 @@ export function DanceStage() {
             }}
             disabled={generating}
             aria-label="生成した歩行を再生"
-            title="PartLock-CMU の生成モーション（walk）"
+            title="テキストから動きを生成（walk）"
           >
             {generating ? "GENERATING…" : "GENERATE"}
           </button>
@@ -893,6 +1368,13 @@ export function DanceStage() {
             aria-label={show.playing ? "音楽を止める" : "音楽をかける"}
           >
             {show.playing ? "STOP MUSIC" : "PLAY MUSIC"}
+          </button>
+          <button
+            className="dj-icon"
+            onClick={() => setCamFixed((v) => !v)}
+            aria-label={camFixed ? "カメラを自動切替にする" : "カメラを正面固定にする"}
+          >
+            {camFixed ? "CAM: FRONT" : "CAM: AUTO"}
           </button>
           <button className="dj-icon" onClick={toggleMute} aria-label={muted ? "音を出す" : "音を消す"}>
             {muted ? "SOUND OFF" : "SOUND ON"}
@@ -913,6 +1395,64 @@ export function DanceStage() {
         <p className="dj-subtitle" aria-live="polite">
           {mcCaption}
         </p>
+      )}
+
+      {started && (
+        <form className="dj-chat" onSubmit={sendMotion}>
+          <p className="dj-chat-log">
+            {learnedSource ? (
+              <>
+                元動画:{" "}
+                <a
+                  href={learnedSource.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  style={{ color: "#5ee7ff", textDecoration: "underline" }}
+                >
+                  {learnedSource.title} ↗
+                </a>
+              </>
+            ) : lastMotion ? (
+              `> ${lastMotion}`
+            ) : (
+              "何をしてほしい？（曲名・YouTube URL・してほしい動きを入力）"
+            )}
+          </p>
+          <div className="dj-chat-row">
+            <button
+              type="button"
+              onClick={() => setPromptMode((m) => (m === "dance" ? "motion" : "dance"))}
+              disabled={generating}
+              title="モード切替: 曲で踊る / 単発の動きを作る"
+            >
+              {promptMode === "dance" ? "曲で踊る" : "動きを作る"}
+            </button>
+            <input
+              value={motionPrompt}
+              onChange={(event) => setMotionPrompt(event.target.value)}
+              placeholder={
+                promptMode === "dance"
+                  ? "曲名やYouTube URL（例: iKON LOVE SCENARIO）"
+                  : "してほしい動き（例: a person jumping）"
+              }
+              aria-label="MIRAGEへのお願い"
+              maxLength={200}
+            />
+            {promptMode === "motion" && (
+              <button
+                type="button"
+                onClick={() => setMotionSeconds((s) => (s === 3 ? 5 : s === 5 ? 8 : 3))}
+                disabled={generating}
+                title="生成モーションの秒数を切り替え（3s / 5s / 8s）"
+              >
+                {motionSeconds}s
+              </button>
+            )}
+            <button type="submit" disabled={generating}>
+              {generating ? "準備中…" : "お願いする"}
+            </button>
+          </div>
+        </form>
       )}
 
       <div className={`dj-start ${started ? "is-hidden" : ""}`}>

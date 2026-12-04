@@ -31,12 +31,12 @@ export interface GeminiMetrics {
 
 const IN_RATE = 16_000;
 const OUT_RATE = 24_000;
-const MODEL = "gemini-3.8-live";
+const MODEL = "gemini-4-live";
 // 声は Zephyr 固定 (Lab側の選択肢は撤去済み)
 const VOICE = "Zephyr";
 
 // 検索は模型に任せる。コード側でキーワード判定はしない（言い方が無限にあるため）
-const TOOL_DECLARATIONS: FunctionDeclaration[] = [
+export const TOOL_DECLARATIONS: FunctionDeclaration[] = [
   {
     name: "get_weather",
     description:
@@ -97,8 +97,8 @@ interface UseGeminiLiveOptions {
   systemPrompt?: string;
   /** 既定の受付ツールを差し替える */
   tools?: FunctionDeclaration[];
-  /** ツール実行を差し替える。未指定なら受付用の天気・検索 */
-  onToolCall?: (call: FunctionCall) => Promise<Record<string, unknown>>;
+  /** ツール実行を差し替える。null/undefined を返した場合は既定の天気・検索にフォールバック */
+  onToolCall?: (call: FunctionCall) => Promise<Record<string, unknown> | null | undefined>;
   /** false にするとマイクを開かない（MCの音声出力専用） */
   capture?: boolean;
 }
@@ -269,27 +269,30 @@ export function useGeminiLive(options: UseGeminiLiveOptions = {}) {
         const started = performance.now();
         const name = call.name ?? "";
         const custom = customToolRef.current;
-        const query = custom
-          ? JSON.stringify(call.args ?? {})
-          : name === "get_weather"
+        const query =
+          name === "get_weather"
             ? "天気"
             : name === "web_search"
               ? String(call.args?.query ?? "")
-              : String(call.args?.url ?? "");
-        // DJ など用途別のツール実行。渡されていれば受付用の分岐は使わない。
+              : name === "fetch_page"
+                ? String(call.args?.url ?? "")
+                : JSON.stringify(call.args ?? {});
+        // DJ など用途別のツール実行。処理した（非 null/undefined）場合はその結果を返し、未処理なら天気・検索へフォールバック。
         if (custom) {
-          let response: Record<string, unknown>;
+          let handled: Record<string, unknown> | null | undefined;
           let ok = true;
           try {
-            response = await custom(call);
+            handled = await custom(call);
           } catch (e) {
             ok = false;
-            response = { error: "unavailable" };
+            handled = { error: "unavailable" };
             console.error(`[Gemini] tool ${name} failed:`, e);
           }
-          const ms = performance.now() - started;
-          setMetrics((m) => ({ ...m, toolRuns: m.toolRuns + 1, lastTool: { name, query, ms, ok } }));
-          return { id: call.id, name, response };
+          if (handled != null) {
+            const ms = performance.now() - started;
+            setMetrics((m) => ({ ...m, toolRuns: m.toolRuns + 1, lastTool: { name, query, ms, ok } }));
+            return { id: call.id, name, response: handled };
+          }
         }
         let ok = true;
         let response: Record<string, unknown>;

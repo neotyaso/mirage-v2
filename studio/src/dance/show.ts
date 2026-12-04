@@ -1,7 +1,6 @@
 import type { DanceMove, DanceStyle } from "./dance";
 
 export type ShowMode = "idle" | "walk" | "talk" | "dance";
-export type TrackId = "neon";
 export type SectionId = "intro" | "build" | "drop" | "break" | "outro";
 export type MarkId = "center" | "left" | "right" | "front";
 
@@ -22,18 +21,26 @@ export type Track = {
   /** ループ1周の小節数。 */
   bars: number;
   sections: TrackSection[];
+  /** 曲専用のダンスモーション名（指定するとセクション振付の代わりにこのダンスを踊る） */
+  danceClip?: string;
+  /** 動画抽出などで作った `/motions/*.json` のパス */
+  motionFile?: string;
+  /** 声で曲を指定するときの別名（例: ["カンナムスタイル", "gangnam"]） */
+  aliases?: string[];
 };
 
 // Dance Electro 120 bpm - Full の解析結果。
 // 0.987s が最初のダウンビート、2秒（4拍）ごとの小節。
 // 8小節 intro → 16 drop → 8 break → 8 build → 16 drop → outro。
-export const TRACKS: Record<TrackId, Track> = {
+// 新しい曲＋ダンスを追加するときは、ここに 1 エントリ足すだけで声・UI どちらからも選べる。
+export const TRACKS = {
   neon: {
     name: "DANCE ELECTRO",
     bpm: 120,
     file: "/audio/dance-electro-120.mp3",
     firstBeat: 0.987,
     bars: 60,
+    aliases: ["ネオン", "エレクトロ", "いつもの曲"],
     sections: [
       { id: "intro", startBar: 0, style: "chill", energy: 0.4 },
       { id: "drop", startBar: 8, style: "hype", energy: 0.92 },
@@ -45,7 +52,15 @@ export const TRACKS: Record<TrackId, Track> = {
       { id: "outro", startBar: 56, style: "chill", energy: 0.35 },
     ],
   },
-};
+} satisfies Record<string, Track>;
+
+export type TrackId = keyof typeof TRACKS;
+export const TRACK_IDS = Object.keys(TRACKS) as TrackId[];
+
+export function asTrackId(value: unknown): TrackId {
+  if (typeof value === "string" && value in TRACKS) return value as TrackId;
+  return "neon";
+}
 
 /** 曲のループ内の小節から、その小節のセクションを返す。 */
 export function sectionAtBar(track: Track, bar: number): TrackSection {
@@ -84,10 +99,11 @@ export type ShowAction =
       energy?: number;
       style?: DanceStyle;
       moves?: DanceMove[];
+      clip?: string;
     }
   | { type: "stopMusic"; fadeBars?: number }
   | { type: "playTrack"; trackId: TrackId }
   | { type: "walkTo"; mark: MarkId }
   | { type: "talk" }
-  | { type: "gesture"; intent: "wave" | "nod" | "point" | "celebrate" }
+  | { type: "gesture"; intent: "wave" | "nod" | "bow" | "point" | "celebrate" }
   | { type: "setClip"; clip: string };
