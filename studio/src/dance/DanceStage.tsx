@@ -26,7 +26,7 @@ import { toGeneratedClip, type RetargetRest } from "./generated";
 
 // Mixamo から焼いた style ごとのクリップ（scripts/glb2motion.mjs）
 let lastWarmupMs = 0;
-const triggerSingleGpuWarmup = (cooldownMs = 45_000) => {
+const triggerSingleGpuWarmup = (cooldownMs = 18_000) => {
   if (Date.now() - lastWarmupMs < cooldownMs) return;
   lastWarmupMs = Date.now();
   void fetch("/api/dance/learn", {
@@ -632,9 +632,6 @@ export function DanceStage() {
       return value + delta * (1 - Math.exp(-rate * dt));
     };
 
-    // ステージを開いた時点では c0 用の 1 台だけ裏でウォームアップ
-    triggerSingleGpuWarmup(60_000);
-
     // Modal のコールドスタート（約85秒）を来場者の操作前に済ませておく
     const motionUrl = process.env.NEXT_PUBLIC_MOTION_URL;
     if (motionUrl) {
@@ -974,9 +971,9 @@ export function DanceStage() {
           const shortTitle = (data.title ?? query).slice(0, 22).toUpperCase();
           setClipLabel(numChunks > 1 ? `${shortTitle} [1/${numChunks}]` : shortTitle);
 
-          // 2. 裏ではサーバー側バッチが 10 並列で c1..numChunks-1 を一斉抽出中。
-          //    ブラウザ側は c1, c2, c3... の厳密な再生順で完了次第すぐ受け取って登録する。
-          const slotCount = Math.min(6, Math.max(0, numChunks - 1));
+          // 2. 裏ではサーバー側バッチが厳密な FIFO 順 (c1 -> c2 -> c3...) で抽出中。
+          //    ブラウザ側は最大 2 スロットで順番通りに完了を待ち受け、c4..c6 が勝手に割り込むのを防ぐ。
+          const slotCount = Math.min(2, Math.max(0, numChunks - 1));
           let nextChunk = 1;
           const runWorker = async () => {
             while (true) {
@@ -1272,7 +1269,7 @@ export function DanceStage() {
     setMcError(null);
     setClipLabel("IDLE");
     setShow((s) => ({ ...s, mode: "idle", playing: false }));
-    triggerSingleGpuWarmup(45_000);
+    triggerSingleGpuWarmup();
     apiRef.current?.start();
     void gemini.connect().catch((e) => setMcError((e as Error).message));
   };
@@ -1282,7 +1279,7 @@ export function DanceStage() {
     if (talkConnected || talkConnecting) {
       gemini.disconnect();
     } else {
-      triggerSingleGpuWarmup(45_000);
+      triggerSingleGpuWarmup();
       void gemini.connect().catch((e) => setMcError((e as Error).message));
     }
   };
@@ -1429,6 +1426,9 @@ export function DanceStage() {
             </button>
             <input
               value={motionPrompt}
+              onFocus={() => {
+                if (promptMode === "dance") triggerSingleGpuWarmup();
+              }}
               onChange={(event) => setMotionPrompt(event.target.value)}
               placeholder={
                 promptMode === "dance"
