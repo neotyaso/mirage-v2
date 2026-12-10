@@ -4,6 +4,17 @@ import { Matrix4, Quaternion, Euler, Vector3 } from "three";
 import { zoneForD } from "../tracking/types";
 
 const ABSENCE_GRACE_MS = 600;
+
+// MediaPipe(TFLite WASM) が正常起動時の INFO ログを console.error(stderr) に出力し、
+// Next.js 16 の開発オーバーレイが誤って赤いエラー表示にしてしまうのを防ぐ判定
+function isBenignTfliteLog(args: unknown[]): boolean {
+  const first = typeof args[0] === "string" ? args[0] : "";
+  return (
+    first.includes("Created TensorFlow Lite XNNPACK delegate") ||
+    first.includes("Feedback manager requires a model with a single signature inference") ||
+    /^INFO:\s/.test(first)
+  );
+}
 // 顔幅(faceSizeRef)の平滑化係数。生のバウンディングボックス幅は首を振る/俯く等の
 // 一瞬の姿勢変化だけでもガクッと変動し、距離ゾーン(getDistanceZone)の閾値をまたいで
 // キャラが急に歩き出す/後ずさりする原因になっていた。指数移動平均で軽くならす
@@ -109,14 +120,32 @@ export function useFaceDetection(enabled: boolean = true) {
   const faceBoxesRef = useRef<FaceBox[]>([]); // 全顔の矩形（Studioのライブ表示用）
   const primaryFaceIndexRef = useRef(0); // 主対象のインデックス（faceBoxes/expressionsと対応）
   const expressionRef = useRef<FaceExpression>({ smile: 0, surprised: 0, confused: 0 });
+  const detectorReadyRef = useRef(false);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!enabled) {
+      presentRef.current = false;
+      faceCountRef.current = 0;
+      faceCenterRef.current = null;
+      eyeCenterRef.current = null;
+      expressionRef.current = { smile: 0, surprised: 0, confused: 0 };
+      detectorReadyRef.current = false;
       setReady(false);
+      setError(null);
       return;
     }
+    setError(null);
+    detectorReadyRef.current = false;
+    const origConsoleError = console.error;
+    console.error = (...args: unknown[]) => {
+      if (isBenignTfliteLog(args)) {
+        console.debug(...args);
+        return;
+      }
+      origConsoleError(...args);
+    };
     let detector: FaceLandmarker | null = null;
     let stream: MediaStream | null = null;
     let rafId = 0;
@@ -302,6 +331,7 @@ export function useFaceDetection(enabled: boolean = true) {
           outputFacialTransformationMatrixes: true,
         });
         if (stopped) return;
+        detectorReadyRef.current = true;
 
         loop();
       } catch (e) {
@@ -313,6 +343,9 @@ export function useFaceDetection(enabled: boolean = true) {
 
     return () => {
       stopped = true;
+      console.error = origConsoleError;
+      detectorReadyRef.current = false;
+      presentRef.current = false;
       cancelAnimationFrame(rafId);
       stream?.getTracks().forEach((t) => t.stop());
       detector?.close();
@@ -322,6 +355,7 @@ export function useFaceDetection(enabled: boolean = true) {
   return {
     videoRef,
     presentRef,
+    detectorReadyRef,
     faceCountRef,
     faceCenterRef,
     eyeCenterRef,

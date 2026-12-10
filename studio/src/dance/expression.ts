@@ -1,8 +1,24 @@
 import * as THREE from "three";
 import type { ShowMode } from "./show";
 
+export type ViewerGaze = {
+  present: boolean;
+  /** 正規化座標 0〜1（0.5 が正面中央） */
+  x: number;
+  y: number;
+  /** ユーザーの笑顔度 0〜1 */
+  smile?: number;
+};
+
 export type MirageExpressionController = {
-  update: (dt: number, t: number, mode: ShowMode, pulse: number, camera?: THREE.Camera) => void;
+  update: (
+    dt: number,
+    t: number,
+    mode: ShowMode,
+    pulse: number,
+    camera?: THREE.Camera,
+    viewerGaze?: ViewerGaze,
+  ) => void;
 };
 
 type MorphHost = {
@@ -115,7 +131,7 @@ export function createMirageExpressionController(model: THREE.Object3D): MirageE
   };
 
   return {
-    update(dt, t, mode, pulse, camera) {
+    update(dt, t, mode, pulse, camera, viewerGaze) {
       const safeDt = Math.min(Math.max(dt, 1 / 240), 0.05);
 
       // 1. 自動まばたき + ダンス中の可愛いウインク
@@ -159,19 +175,26 @@ export function createMirageExpressionController(model: THREE.Object3D): MirageE
       setFaceMorph("blinkR", winkRVal);
 
       // 2. 表情（待機は自然な閉口微笑み / ダンスは閉口スマイル〜上品な歯見せ笑顔を自然に往復 / トークは柔らかい微笑み）
+      // カメラ前のユーザーが笑顔のときは 60fps 反射で自然に微笑み返す
+      const viewerSmile = viewerGaze?.present ? THREE.MathUtils.clamp(viewerGaze.smile ?? 0, 0, 1) : 0;
       const wavePhrase = 0.5 + 0.5 * Math.sin(t * 0.55);
       const rawHappy =
-        mode === "dance"
+        (mode === "dance"
           ? Math.max(0, wavePhrase - 0.35) * 0.95 + pulse * 0.18
           : mode === "talk"
             ? 0.08
-            : 0.0;
-      const targetSmile =
-        mode === "dance"
+            : 0.0) +
+        viewerSmile * 0.28;
+      const targetSmile = THREE.MathUtils.clamp(
+        (mode === "dance"
           ? 0.42 * (1 - Math.min(rawHappy, 0.7))
           : mode === "talk"
             ? 0.48
-            : 0.34 + Math.sin(t * 0.6) * 0.08;
+            : 0.34 + Math.sin(t * 0.6) * 0.08) +
+          viewerSmile * 0.24,
+        0,
+        0.92,
+      );
       const targetBrowUp =
         mode === "talk"
           ? 0.20 + 0.18 * Math.max(0, Math.sin(t * 2.6))
@@ -237,8 +260,24 @@ export function createMirageExpressionController(model: THREE.Object3D): MirageE
           tmpHeadInv.copy(tmpHeadQuat).invert();
           tmpLocalDir.subVectors(tmpCamWorld, tmpEyeWorld).normalize().applyQuaternion(tmpHeadInv);
           // 顔の正面方向に対するカメラ角度を現実的な眼球可動域 (±20° / ±12°) にクランプ
-          aimYaw = THREE.MathUtils.clamp(Math.atan2(tmpLocalDir.x, Math.max(Math.abs(tmpLocalDir.z), 0.15)), -0.35, 0.35) + saccadeYaw * 0.45;
-          aimPitch = THREE.MathUtils.clamp(Math.asin(THREE.MathUtils.clamp(tmpLocalDir.y, -0.5, 0.5)), -0.20, 0.20) + saccadePitch * 0.45;
+          // MediaPipe でユーザーの目の位置が取れているときは、相手の左右・上下位置へリアルに視線を追従させる
+          const gazeYawOffset = viewerGaze?.present ? THREE.MathUtils.clamp((0.5 - viewerGaze.x) * 0.52, -0.24, 0.24) : 0;
+          const gazePitchOffset = viewerGaze?.present ? THREE.MathUtils.clamp((0.5 - viewerGaze.y) * 0.30, -0.14, 0.14) : 0;
+          const saccadeScale = viewerGaze?.present ? 0.22 : 0.45;
+          aimYaw =
+            THREE.MathUtils.clamp(
+              Math.atan2(tmpLocalDir.x, Math.max(Math.abs(tmpLocalDir.z), 0.15)) + gazeYawOffset,
+              -0.38,
+              0.38,
+            ) +
+            saccadeYaw * saccadeScale;
+          aimPitch =
+            THREE.MathUtils.clamp(
+              Math.asin(THREE.MathUtils.clamp(tmpLocalDir.y, -0.5, 0.5)) + gazePitchOffset,
+              -0.22,
+              0.22,
+            ) +
+            saccadePitch * saccadeScale;
         }
         const eyeRate = Math.min(1, safeDt * 12);
         curEyeYaw += (aimYaw - curEyeYaw) * eyeRate;

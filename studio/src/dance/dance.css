@@ -807,3 +807,111 @@ body {
     max-height: 44vh;
   }
 }
+
+/* リアルタイムカメラ視覚（VISIONボタン + 左下ミニモニター） */
+.dj-icon.is-vision-on {
+  color: var(--dj-cyan);
+  border-color: rgba(94, 231, 255, 0.72);
+  box-shadow: 0 0 12px rgba(94, 231, 255, 0.22);
+}
+
+.dj-vision-hud {
+  position: absolute;
+  left: clamp(16px, 2.5vw, 32px);
+  bottom: 92px;
+  z-index: 12;
+  width: 172px;
+  border: 1px solid rgba(94, 231, 255, 0.32);
+  border-radius: 12px;
+  background: rgba(6, 9, 18, 0.82);
+  backdrop-filter: blur(10px);
+  overflow: hidden;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.55);
+  cursor: grab;
+  user-select: none;
+  touch-action: none;
+}
+
+.dj-vision-hud.is-dragging {
+  cursor: grabbing;
+  border-color: rgba(94, 231, 255, 0.8);
+  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.72), 0 0 18px rgba(94, 231, 255, 0.25);
+}
+
+.dj-vision-hud.is-collapsed {
+  width: auto;
+}
+
+.dj-vision-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+}
+
+.dj-vision-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--dj-dim);
+  flex-shrink: 0;
+}
+
+.dj-vision-dot.is-streaming {
+  background: var(--dj-cyan);
+  box-shadow: 0 0 8px var(--dj-cyan);
+}
+
+.dj-vision-dot.is-local {
+  background: var(--dj-pink);
+  box-shadow: 0 0 8px var(--dj-pink);
+}
+
+.dj-vision-label {
+  flex: 1;
+  font-family: "SFMono-Regular", Menlo, monospace;
+  font-size: 8px;
+  letter-spacing: 0.1em;
+  color: var(--dj-ink);
+  white-space: nowrap;
+}
+
+.dj-vision-mini {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--dj-dim);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 4px;
+}
+
+.dj-vision-mini:hover {
+  color: var(--dj-ink);
+}
+
+.dj-vision-video {
+  display: block;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  transform: scaleX(-1);
+  background: #020308;
+}
+
+.dj-vision-video.is-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.dj-vision-err {
+  margin: 0;
+  padding: 6px 8px;
+  font-size: 9px;
+  color: var(--dj-pink);
+  word-break: break-word;
+}

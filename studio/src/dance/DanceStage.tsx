@@ -10,6 +10,8 @@ import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js"
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import type { FunctionCall } from "@google/genai";
 import { TOOL_DECLARATIONS, useGeminiLive } from "../hooks/useGeminiLive";
+import { useFaceDetection } from "../hooks/useFaceDetection";
+import { captureFrame } from "../vision/capture";
 import { DanceAudio } from "./audio";
 import { createStageCamera, updateStageCamera } from "./camera";
 import {
@@ -112,6 +114,16 @@ export function DanceStage() {
   const [camFixed, setCamFixed] = useState(false);
   const camFixedRef = useRef(false);
   camFixedRef.current = camFixed;
+  const [visionOn, setVisionOn] = useState(false);
+  const [visionPreviewOpen, setVisionPreviewOpen] = useState(true);
+  const [visionStatus, setVisionStatus] = useState<"off" | "loading" | "standby" | "streaming" | "local">("off");
+  const [visionPos, setVisionPos] = useState<{ x: number; y: number } | null>(null);
+  const [visionDragging, setVisionDragging] = useState(false);
+  const visionHudRef = useRef<HTMLElement>(null);
+  const visionDragRef = useRef<{ offsetX: number; offsetY: number; w: number; h: number } | null>(null);
+  const face = useFaceDetection(visionOn);
+  const faceRef = useRef(face);
+  faceRef.current = face;
   const [clipLabel, setClipLabel] = useState("IDLE");
   const [generating, setGenerating] = useState(false);
   const [motionPrompt, setMotionPrompt] = useState("");
@@ -1202,7 +1214,22 @@ export function DanceStage() {
 
       robotRoot.position.set(stageX, PLATFORM_TOP + stageY, stageZ);
       robotRoot.rotation.y = baseYaw;
-      mirageExpr?.update(dt, t, mode, pulse, camera);
+      const f = faceRef.current;
+      mirageExpr?.update(
+        dt,
+        t,
+        mode,
+        pulse,
+        camera,
+        f.presentRef.current
+          ? {
+              present: true,
+              x: f.eyeCenterRef.current?.x ?? f.faceCenterRef.current?.x ?? 0.5,
+              y: f.eyeCenterRef.current?.y ?? f.faceCenterRef.current?.y ?? 0.5,
+              smile: f.expressionRef.current.smile,
+            }
+          : undefined,
+      );
 
       contactShadow.position.x = robotRoot.position.x;
       contactShadow.position.z = robotRoot.position.z;
@@ -1263,6 +1290,110 @@ export function DanceStage() {
   const talkConnected = gemini.state === "listening" || gemini.state === "speaking";
   const talkConnecting = gemini.state === "connecting";
   const micOn = talkConnected && gemini.micActive;
+
+  // MediaPipe 人感ゲート付き 1FPS 映像ストリーミング（前に人がいる時だけ Gemini Live へ送信）
+  useEffect(() => {
+    if (!visionOn) {
+      setVisionStatus("off");
+      return;
+    }
+    if (!face.ready) {
+      setVisionStatus("loading");
+      return;
+    }
+    const tick = () => {
+      const video = face.videoRef.current;
+      if (!video) return;
+      const gateActive = face.detectorReadyRef.current;
+      const personPresent = gateActive ? face.presentRef.current : true;
+      if (!talkConnected) {
+        setVisionStatus(personPresent ? "local" : "standby");
+        return;
+      }
+      if (!personPresent) {
+        setVisionStatus("standby");
+        return;
+      }
+      const jpeg = captureFrame(video, 512, 0.72);
+      if (jpeg && gemini.sendVideoFrame(jpeg)) {
+        setVisionStatus("streaming");
+      }
+    };
+    const first = window.setTimeout(tick, 250);
+    const id = window.setInterval(tick, 1000);
+    return () => {
+      window.clearTimeout(first);
+      window.clearInterval(id);
+    };
+  }, [
+    visionOn,
+    face.ready,
+    face.videoRef,
+    face.detectorReadyRef,
+    face.presentRef,
+    talkConnected,
+    gemini.sendVideoFrame,
+  ]);
+
+  // カメラ小窓のドラッグ位置を localStorage から復元
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem("mirage.vision.pos");
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as { x?: number; y?: number };
+      if (typeof parsed.x === "number" && typeof parsed.y === "number") {
+        setVisionPos({
+          x: Math.max(8, Math.min(window.innerWidth - 180, parsed.x)),
+          y: Math.max(8, Math.min(window.innerHeight - 60, parsed.y)),
+        });
+      }
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  const startVisionDrag = (e: React.PointerEvent<HTMLElement>) => {
+    if ((e.target as HTMLElement).closest("button")) return;
+    const el = visionHudRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    visionDragRef.current = {
+      offsetX: e.clientX - rect.left,
+      offsetY: e.clientY - rect.top,
+      w: rect.width,
+      h: rect.height,
+    };
+    setVisionDragging(true);
+    const onMove = (ev: PointerEvent) => {
+      const d = visionDragRef.current;
+      if (!d) return;
+      const maxX = Math.max(8, window.innerWidth - d.w - 8);
+      const maxY = Math.max(8, window.innerHeight - d.h - 8);
+      const x = Math.round(Math.max(8, Math.min(maxX, ev.clientX - d.offsetX)));
+      const y = Math.round(Math.max(8, Math.min(maxY, ev.clientY - d.offsetY)));
+      setVisionPos({ x, y });
+    };
+    const onUp = () => {
+      visionDragRef.current = null;
+      setVisionDragging(false);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      const hud = visionHudRef.current;
+      if (hud) {
+        const r = hud.getBoundingClientRect();
+        try {
+          window.localStorage.setItem(
+            "mirage.vision.pos",
+            JSON.stringify({ x: Math.round(r.left), y: Math.round(r.top) }),
+          );
+        } catch {
+          /* ignore */
+        }
+      }
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
 
   const startSession = () => {
     if (startedRef.current) return;
@@ -1370,6 +1501,22 @@ export function DanceStage() {
             onSelectVoice={handleVoiceSelect}
           />
           <button
+            type="button"
+            className={`dj-icon ${visionOn ? "is-vision-on" : ""}`}
+            onClick={() => setVisionOn((v) => !v)}
+            aria-pressed={visionOn}
+            aria-label={visionOn ? "カメラ視覚をオフにする" : "カメラ視覚をオンにする"}
+            title="カメラ映像を1FPSでGemini Liveへ送信（MediaPipe人感ゲート＆60fps視線追従付き）"
+          >
+            {visionOn
+              ? visionStatus === "streaming"
+                ? "VISION: LIVE"
+                : visionStatus === "standby"
+                  ? "VISION: STANDBY"
+                  : "VISION: ON"
+              : "VISION: OFF"}
+          </button>
+          <button
             className="dj-icon"
             onClick={async () => {
               setGenerating(true);
@@ -1415,6 +1562,47 @@ export function DanceStage() {
         <p className="dj-subtitle" aria-live="polite">
           {mcCaption}
         </p>
+      )}
+
+      {visionOn && (
+        <aside
+          ref={visionHudRef}
+          className={`dj-vision-hud ${visionPreviewOpen ? "" : "is-collapsed"} ${visionDragging ? "is-dragging" : ""}`}
+          style={visionPos ? { left: visionPos.x, top: visionPos.y, bottom: "auto" } : undefined}
+          onPointerDown={startVisionDrag}
+          aria-label="カメラ視覚モニター（ドラッグで移動可能）"
+          title="ドラッグで移動できます"
+        >
+          <div className="dj-vision-bar">
+            <span className={`dj-vision-dot is-${visionStatus}`} />
+            <span className="dj-vision-label">
+              {face.error
+                ? "CAM ERROR"
+                : visionStatus === "streaming"
+                  ? "LIVE 1FPS · PERSON"
+                  : visionStatus === "local"
+                    ? "EYE TRACK · MIC OFF"
+                    : visionStatus === "standby"
+                      ? "STANDBY · NO PERSON"
+                      : "STARTING CAM…"}
+            </span>
+            <button
+              type="button"
+              className="dj-vision-mini"
+              onClick={() => setVisionPreviewOpen((v) => !v)}
+              title={visionPreviewOpen ? "小窓を折りたたむ" : "小窓を表示"}
+            >
+              {visionPreviewOpen ? "−" : "+"}
+            </button>
+          </div>
+          <video
+            ref={face.videoRef}
+            playsInline
+            muted
+            className={`dj-vision-video ${visionPreviewOpen ? "" : "is-hidden"}`}
+          />
+          {face.error && <p className="dj-vision-err">{face.error}</p>}
+        </aside>
       )}
 
       {started && (

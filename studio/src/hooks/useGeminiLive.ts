@@ -616,6 +616,22 @@ export function useGeminiLive(options: UseGeminiLiveOptions = {}) {
     }
   }, []);
 
+  /** カメラ映像の1フレーム（JPEG Data URL または raw base64）をリアルタイム視覚入力として送信する */
+  const sendVideoFrame = useCallback((frameData: string, mimeType = "image/jpeg"): boolean => {
+    const session = sessionRef.current;
+    if (!session) return false;
+    const comma = frameData.indexOf(",");
+    const data = comma >= 0 ? frameData.slice(comma + 1) : frameData;
+    if (!data) return false;
+    try {
+      session.sendRealtimeInput({ video: { data, mimeType } });
+      return true;
+    } catch (e) {
+      console.error("[Gemini] sendVideoFrame failed:", e);
+      return false;
+    }
+  }, []);
+
   /** テキストでターンを投げて応答を誘発する（DJのMC用） */
   const prompt = useCallback((text: string) => {
     try {
@@ -718,6 +734,7 @@ export function useGeminiLive(options: UseGeminiLiveOptions = {}) {
     disconnect,
     commitUtterance,
     injectContext,
+    sendVideoFrame,
     prompt,
     setMuted,
     resetTranscript,
