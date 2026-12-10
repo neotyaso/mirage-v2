@@ -23,6 +23,7 @@ import {
 import { MICHELLE, ROBOT, clipForStyle as mixamoClipForStyle, loadMixamoRig, timeScaleForClip, type RootMotion } from "./mixamo";
 import { createMirageExpressionController, type MirageExpressionController } from "./expression";
 import { toGeneratedClip, type RetargetRest } from "./generated";
+import { VoiceSelector } from "./VoiceSelector";
 
 // Mixamo から焼いた style ごとのクリップ（scripts/glb2motion.mjs）
 let lastWarmupMs = 0;
@@ -1261,6 +1262,7 @@ export function DanceStage() {
 
   const talkConnected = gemini.state === "listening" || gemini.state === "speaking";
   const talkConnecting = gemini.state === "connecting";
+  const micOn = talkConnected && gemini.micActive;
 
   const startSession = () => {
     if (startedRef.current) return;
@@ -1276,11 +1278,26 @@ export function DanceStage() {
 
   const toggleTalk = () => {
     setMcError(null);
-    if (talkConnected || talkConnecting) {
+    if (micOn || talkConnecting) {
       gemini.disconnect();
     } else {
       triggerSingleGpuWarmup();
       void gemini.connect().catch((e) => setMcError((e as Error).message));
+    }
+  };
+
+  const handleVoiceSelect = async (voiceId: string, opts?: { audition?: boolean }) => {
+    setMcError(null);
+    setMcLine("");
+    try {
+      await gemini.setVoice(voiceId, {
+        reconnect: true,
+        auditionText: opts?.audition
+          ? "（ツールは呼ばずに声だけで1〜2文で挨拶して）声を変えてみたよ。MIRAGEのステージへようこそ、この声の雰囲気どうかな？"
+          : undefined,
+      });
+    } catch (e) {
+      setMcError((e as Error).message);
     }
   };
 
@@ -1342,10 +1359,16 @@ export function DanceStage() {
             className="dj-icon"
             onClick={toggleTalk}
             disabled={talkConnecting}
-            aria-label={talkConnected ? "会話を終了" : "会話を開始"}
+            aria-label={micOn ? "会話を終了" : "会話を開始"}
           >
-            {talkConnecting ? "CONNECTING…" : talkConnected ? "MIC ON" : "MIC OFF"}
+            {talkConnecting ? "CONNECTING…" : micOn ? "MIC ON" : "MIC OFF"}
           </button>
+          <VoiceSelector
+            currentVoice={gemini.voice}
+            isSpeaking={gemini.state === "speaking"}
+            isConnecting={talkConnecting}
+            onSelectVoice={handleVoiceSelect}
+          />
           <button
             className="dj-icon"
             onClick={async () => {

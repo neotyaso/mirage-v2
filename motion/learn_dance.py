@@ -119,16 +119,42 @@ def ensure_model() -> Path:
     return MODEL_PATH
 
 
-def build_search_query(raw: str) -> str:
+def clean_search_base(raw: str) -> str:
     q = raw.strip()
+    # 《本人映像》【MV】などの装飾タグを除去して検索ヒット率を上げる
+    q = re.sub(r"[《【\[](?:[^》】\]]*)[》】\]]", " ", q)
     # 「〜踊って欲しい」「〜のダンス」などの依頼語尾を落としてからソロ動画を優先検索する
     q = re.sub(r"(を|で)?(踊って|ダンスして)(ほしい|欲しい|ください|ね|くれ|みて)?$", "", q).strip()
     q = re.sub(r"(の)?ダンス$", "", q).strip()
-    if not q:
-        q = raw.strip()
+    q = re.sub(r"[\s　]+", " ", q).strip()
+    return q or raw.strip()
+
+
+def build_search_query(raw: str) -> str:
+    q = clean_search_base(raw)
     if not re.search(r"\bsolo\b|ソロ|1人|ひとり", q, re.IGNORECASE):
         q = f"{q} dance cover solo"
     return q
+
+
+def extract_search_entries(info: dict) -> list[dict]:
+    """yt-dlp の検索結果 JSON から有効な動画エントリのみ抽出する（0件時に ytsearch:... を誤混入させない）。"""
+    raw_entries = info.get("entries")
+    if isinstance(raw_entries, list):
+        items = raw_entries
+    elif info.get("_type") != "playlist":
+        items = [info]
+    else:
+        items = []
+    out: list[dict] = []
+    for e in items:
+        if not isinstance(e, dict):
+            continue
+        cand = str(e.get("webpage_url") or e.get("url") or e.get("id") or "")
+        if not cand or cand.startswith("ytsearch"):
+            continue
+        out.append(e)
+    return out
 
 
 def run_yt_dlp(args: list[str]) -> subprocess.CompletedProcess:
@@ -604,7 +630,7 @@ def sync_official_audio(query: str, cover_audio: Path, out_audio: Path, target_d
 
     if re.match(r"^https?://", query.strip()):
         return ""
-    clean_q = re.sub(r"\b(dance|cover|solo|mirrored|practice|choreography|tutorial|full body)\b", "", query, flags=re.IGNORECASE).strip()
+    clean_q = re.sub(r"\b(dance|cover|solo|mirrored|practice|choreography|tutorial|full body)\b", "", clean_search_base(query), flags=re.IGNORECASE).strip()
     if not clean_q:
         return ""
     audio_q = f"{clean_q} official audio"
@@ -613,7 +639,7 @@ def sync_official_audio(query: str, cover_audio: Path, out_audio: Path, target_d
     if info_res.returncode != 0:
         return ""
     info = json.loads(info_res.stdout)
-    entries = [e for e in (info.get("entries") or [info]) if e and (e.get("webpage_url") or e.get("url") or e.get("id"))]
+    entries = extract_search_entries(info)
     if not entries:
         return ""
 
@@ -708,12 +734,26 @@ def prepare_video(
         else:
             entries = [{"webpage_url": direct_url, "title": direct_url}]
     else:
-        log(f"searching YouTube: {search_q}")
-        info_res = run_yt_dlp(["--dump-single-json", "--flat-playlist", f"ytsearch6:{search_q}"])
-        if info_res.returncode != 0:
-            raise RuntimeError(f"yt-dlp search failed: {info_res.stderr.strip()[:300]}")
-        info = json.loads(info_res.stdout)
-        entries = [e for e in (info.get("entries") or [info]) if e and (e.get("webpage_url") or e.get("url") or e.get("id"))]
+        base_q = clean_search_base(query)
+        search_candidates: list[str] = []
+        for cand_q in [search_q, f"{base_q} 踊ってみた", f"{base_q} dance", base_q]:
+            if cand_q and cand_q not in search_candidates:
+                search_candidates.append(cand_q)
+        entries = []
+        last_search_err = ""
+        for cand_q in search_candidates:
+            log(f"searching YouTube: {cand_q}")
+            info_res = run_yt_dlp(["--dump-single-json", "--flat-playlist", f"ytsearch6:{cand_q}"])
+            if info_res.returncode != 0:
+                last_search_err = info_res.stderr.strip()[:300]
+                continue
+            info = json.loads(info_res.stdout)
+            entries = extract_search_entries(info)
+            if entries:
+                search_q = cand_q
+                break
+        if not entries and last_search_err:
+            raise RuntimeError(f"yt-dlp search failed: {last_search_err}")
         entries.sort(key=score_candidate, reverse=True)
         entries = entries[:3]
     if not entries:
