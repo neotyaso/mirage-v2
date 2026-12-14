@@ -17,6 +17,9 @@ importers:
       '@pixiv/three-vrm':
         specifier: ^3.5.5
         version: 3.5.5(three@0.185.1)
+      gaussian-splat-renderer-for-lam:
+        specifier: 0.0.9-alpha.2
+        version: 0.0.9-alpha.2
       next:
         specifier: 16.3.5
         version: 16.3.5(@babel/core@7.29.7)(@types/node@20.19.43)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
@@ -1350,6 +1353,9 @@ packages:
   functions-have-names@1.2.3:
     resolution: {integrity: sha512-xckBUXyTIqT97tq2x2AMb+g163b5JFysYk0x4qxNFwbfQkmNZoiRHb6sPzI9/QV33WeuvVYBUIiD4NzNIyqaRQ==}
 
+  gaussian-splat-renderer-for-lam@0.0.9-alpha.2:
+    resolution: {integrity: sha512-NCxRDmUyj5ltopvRT6LDWE8OUMJ9ZyZXH6CVgvkpedpmtlcGV2BL5JKE6y4MutnIsUomXM3j1xUkTuXZRilseA==}
+
   gaxios@7.3.1:
     resolution: {integrity: sha512-kB3rzJV7d9juLZh8/56QTXCwQfxyhdOMdyYk1HdQKFtF8TJTDTZQJtixWIwXdE9Jji91mC41DUNpjleo4L4eAQ==}
     engines: {node: '>=18'}
@@ -2116,6 +2122,9 @@ packages:
   tapable@2.3.3:
     resolution: {integrity: sha512-uxc/zpqFg6x7C8vOE7lh6Lbda8eEL9zmVm/PLeTPBRhh1xCgdWaQ+J1CUieGpIfm2HdtsUpRv+HshiasBMcc6A==}
     engines: {node: '>=6'}
+
+  three@0.173.0:
+    resolution: {integrity: sha512-AUwVmViIEUgBwxJJ7stnF0NkPpZxx1aZ6WiAbQ/Qq61h6I9UR4grXtZDmO8mnlaNORhHnIBlXJ1uBxILEKuVyw==}
 
   three@0.185.1:
     resolution: {integrity: sha512-5aojFCXKwnjBRZvUnt3WFfEcvUJgkN5LlijRFN95hMy8WVkG4I0QNcJE+OuWvuJ0bOdStrbfXn0pkd6/QyiAlg==}
@@ -3635,6 +3644,10 @@ snapshots:
 
   functions-have-names@1.2.3: {}
 
+  gaussian-splat-renderer-for-lam@0.0.9-alpha.2:
+    dependencies:
+      three: 0.173.0
+
   gaxios@7.3.1:
     dependencies:
       extend: 3.0.2
@@ -4471,6 +4484,8 @@ snapshots:
   tailwindcss@4.3.3: {}
 
   tapable@2.3.3: {}
+
+  three@0.173.0: {}
 
   three@0.185.1: {}
 

@@ -26,6 +26,7 @@ import { MICHELLE, ROBOT, clipForStyle as mixamoClipForStyle, loadMixamoRig, tim
 import { createMirageExpressionController, type MirageExpressionController } from "./expression";
 import { toGeneratedClip, type RetargetRest } from "./generated";
 import { VoiceSelector } from "./VoiceSelector";
+import { MemoryPanel } from "./MemoryPanel";
 
 // Mixamo から焼いた style ごとのクリップ（scripts/glb2motion.mjs）
 let lastWarmupMs = 0;
@@ -133,6 +134,21 @@ export function DanceStage() {
   const [lastMotion, setLastMotion] = useState("");
   const [mcLine, setMcLine] = useState("");
   const [mcError, setMcError] = useState<string | null>(null);
+  const [memoryVersion, setMemoryVersion] = useState(0);
+  const [memoryCompiling, setMemoryCompiling] = useState(false);
+  const [lastMemoryNote, setLastMemoryNote] = useState<string | null>(null);
+  const [playedSongsCount, setPlayedSongsCount] = useState(0);
+  const playedSongsRef = useRef<string[]>([]);
+  const memoryCompilingRef = useRef(false);
+  const lastAutoAttemptSigRef = useRef("");
+  const geminiLogRef = useRef<Array<{ role: string; text: string }>>([]);
+  const prevGeminiStateRef = useRef<string>("disconnected");
+  const recordPlayedSong = useCallback((song: string) => {
+    const clean = song.trim();
+    if (!clean || playedSongsRef.current.includes(clean)) return;
+    playedSongsRef.current.push(clean);
+    setPlayedSongsCount(playedSongsRef.current.length);
+  }, []);
   const [show, setShow] = useState<ShowState>({
     mode: "idle",
     trackId: "neon",
@@ -240,6 +256,7 @@ export function DanceStage() {
           const query = String(args.query ?? "").trim();
           const seconds = typeof args.seconds === "number" ? args.seconds : 60;
           if (!query) return { error: "query is required" };
+          recordPlayedSong(query);
           setLastMotion(`LEARN: ${query}`);
           setGenerating(true);
           setClipLabel("LEARNING…");
@@ -254,6 +271,40 @@ export function DanceStage() {
           setGenerating(true);
           void apiRef.current?.generateMotion(prompt, seconds).finally(() => setGenerating(false));
           return { output: "generating motion" };
+        }
+        case "recall_memory": {
+          const page = typeof args.page === "string" ? args.page.trim() : "";
+          const query = typeof args.query === "string" ? args.query.trim() : "";
+          const qs = new URLSearchParams();
+          if (page) qs.set("page", page);
+          else if (query) qs.set("query", query);
+          const res = await fetch(`/api/mirage/memory?${qs.toString()}`, { cache: "no-store" });
+          if (!res.ok) return { error: `memory lookup failed (${res.status})` };
+          const data = (await res.json()) as {
+            content?: string;
+            matches?: Array<{ id: string; content: string }>;
+            hotPrompt?: string;
+          };
+          if (data.content) return { output: data.content };
+          if (data.matches?.length) {
+            return { output: data.matches.map((m) => `[${m.id}.md]\n${m.content}`).join("\n\n") };
+          }
+          return { output: data.hotPrompt || "該当する記憶は見つかりませんでした" };
+        }
+        case "remember_memory": {
+          const fact = String(args.fact ?? "").trim();
+          const category = typeof args.category === "string" ? args.category.trim() : "owner-profile";
+          if (!fact) return { error: "fact is required" };
+          const res = await fetch("/api/mirage/memory", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "remember", category, fact }),
+          });
+          if (!res.ok) return { error: `memory save failed (${res.status})` };
+          const data = (await res.json()) as { summary?: string };
+          setMemoryVersion((v) => v + 1);
+          setLastMemoryNote(data.summary ?? fact);
+          return { output: `記憶しました: ${data.summary ?? fact}` };
         }
         default:
           // 天気・Web検索・ページ取得は useGeminiLive の組み込みハンドラへフォールバック
@@ -1395,6 +1446,125 @@ export function DanceStage() {
     window.addEventListener("pointerup", onUp);
   };
 
+  const connectWithMemory = async () => {
+    let hotPrompt: string | undefined;
+    try {
+      const res = await fetch("/api/mirage/memory", {
+        cache: "no-store",
+        signal: AbortSignal.timeout(2000),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { hotPrompt?: string };
+        if (data.hotPrompt?.trim()) hotPrompt = data.hotPrompt;
+      }
+    } catch {
+      /* メモリ取得失敗時は通常接続へフォールバック */
+    }
+    await gemini.connect(hotPrompt);
+  };
+
+  geminiLogRef.current = gemini.log.map((entry) => ({ role: entry.role, text: entry.text }));
+
+  const compileSessionMemory = useCallback(
+    async (opts?: { auto?: boolean }) => {
+      if (memoryCompilingRef.current) return;
+      const transcript = geminiLogRef.current;
+      const playedSongs = [...playedSongsRef.current];
+      if (transcript.length < 2 && playedSongs.length === 0) return;
+
+      const sig = `${transcript.length}:${playedSongs.length}`;
+      if (opts?.auto && lastAutoAttemptSigRef.current === sig) return;
+      if (opts?.auto) lastAutoAttemptSigRef.current = sig;
+
+      memoryCompilingRef.current = true;
+      setMemoryCompiling(true);
+      try {
+        const res = await fetch("/api/mirage/memory", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "compile_session",
+            transcript: transcript.slice(-200),
+            playedSongs,
+          }),
+          keepalive: true,
+        });
+        if (res.ok) {
+          const data = (await res.json()) as {
+            changed?: boolean;
+            summary?: string;
+            provider?: string;
+          };
+          if (data.provider === "none") {
+            setLastMemoryNote("記憶コンパイラに接続できなかったためログを保持しました");
+            return;
+          }
+          gemini.resetTranscript();
+          playedSongsRef.current = [];
+          setPlayedSongsCount(0);
+          lastAutoAttemptSigRef.current = "";
+          if (data.changed) {
+            setMemoryVersion((v) => v + 1);
+            setLastMemoryNote(data.summary || "会話から記憶を更新しました");
+          }
+        }
+      } catch {
+        /* ignore background compile errors */
+      } finally {
+        memoryCompilingRef.current = false;
+        setMemoryCompiling(false);
+      }
+    },
+    [gemini.resetTranscript],
+  );
+
+  // 会話や曲リクエストのあと 30 秒静かになったら裏で自動整理
+  useEffect(() => {
+    if (gemini.log.length < 2 && playedSongsCount === 0) return;
+    const timer = window.setTimeout(() => {
+      void compileSessionMemory({ auto: true });
+    }, 30_000);
+    return () => window.clearTimeout(timer);
+  }, [gemini.log.length, playedSongsCount, compileSessionMemory]);
+
+  // タイムアウトやエラー等で接続が切れたときも未保存の記憶を自動整理
+  useEffect(() => {
+    const prev = prevGeminiStateRef.current;
+    prevGeminiStateRef.current = gemini.state;
+    const wasActive = prev !== "disconnected" && prev !== "error";
+    const nowEnded = gemini.state === "disconnected" || gemini.state === "error";
+    if (wasActive && nowEnded) {
+      void compileSessionMemory({ auto: true });
+    }
+  }, [gemini.state, compileSessionMemory]);
+
+  // タブを閉じる・リロードする瞬間にも keepalive で未保存ログを送信
+  useEffect(() => {
+    const onPageHide = () => {
+      if (memoryCompilingRef.current) return;
+      const transcript = geminiLogRef.current;
+      const playedSongs = [...playedSongsRef.current];
+      if (transcript.length < 2 && playedSongs.length === 0) return;
+      memoryCompilingRef.current = true;
+      try {
+        void fetch("/api/mirage/memory", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "compile_session",
+            transcript: transcript.slice(-200),
+            playedSongs,
+          }),
+          keepalive: true,
+        });
+      } catch {
+        /* ignore */
+      }
+    };
+    window.addEventListener("pagehide", onPageHide);
+    return () => window.removeEventListener("pagehide", onPageHide);
+  }, []);
+
   const startSession = () => {
     if (startedRef.current) return;
     startedRef.current = true;
@@ -1404,16 +1574,17 @@ export function DanceStage() {
     setShow((s) => ({ ...s, mode: "idle", playing: false }));
     triggerSingleGpuWarmup();
     apiRef.current?.start();
-    void gemini.connect().catch((e) => setMcError((e as Error).message));
+    void connectWithMemory().catch((e) => setMcError((e as Error).message));
   };
 
   const toggleTalk = () => {
     setMcError(null);
     if (micOn || talkConnecting) {
       gemini.disconnect();
+      void compileSessionMemory();
     } else {
       triggerSingleGpuWarmup();
-      void gemini.connect().catch((e) => setMcError((e as Error).message));
+      void connectWithMemory().catch((e) => setMcError((e as Error).message));
     }
   };
 
@@ -1449,6 +1620,7 @@ export function DanceStage() {
     const isDanceReq = promptMode === "dance" || /^https?:\/\//i.test(text) || /踊って|ダンス/.test(text);
     if (isDanceReq) {
       const cleaned = text.replace(/(を|で)?(踊って|ダンスして)(ください|ね)?$/u, "").trim() || text;
+      recordPlayedSong(cleaned);
       await apiRef.current?.learnDance(cleaned);
     } else {
       await apiRef.current?.generateMotion(text, motionSeconds);
@@ -1516,6 +1688,13 @@ export function DanceStage() {
                   : "VISION: ON"
               : "VISION: OFF"}
           </button>
+          <MemoryPanel
+            version={memoryVersion}
+            hasTranscript={gemini.log.length >= 2 || playedSongsCount > 0}
+            compiling={memoryCompiling}
+            lastSavedNote={lastMemoryNote}
+            onCompileNow={() => compileSessionMemory()}
+          />
           <button
             className="dj-icon"
             onClick={async () => {

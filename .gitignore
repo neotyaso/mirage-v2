@@ -32,3 +32,12 @@ motion/*.task
 # Blender作業ファイル・ルート直下の中間GLB（本番用GLBは studio/public/models/ 配下に配置）
 *.blend
 /*.glb
+
+# ローカル生成の pnpm ストア・3DGS 大容量中間出力・外部テンプレート（再現スクリプトのみ管理）
+.pnpm-store/
+character/lam_oac_template/
+character/*_preview/
+character/*_preview_*/
+character/exavatar_input/
+character/lhmpp_views/
+character/lhmpp_views_*/

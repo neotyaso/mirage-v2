@@ -21,6 +21,11 @@
   - ② **人感ゲート（`presentRef.current`）**：前に人がいない間は `STANDBY` 状態にして 1FPS 送信を自動停止し、映像トークン消費を `$0` に抑える（検出器未準備・失敗時はそのまま送信する安全フォールバック付き）。
   - 左下に折りたたみ可能なミニカメラ小窓（`.dj-vision-hud`）を配置し、`LIVE 1FPS · PERSON` / `STANDBY · NO PERSON` / `EYE TRACK · MIC OFF` をリアルタイム表示。
 
-## 3. 記憶システム方針（LLM Wiki 2段構成）
-- **Hot Memory（0ms）**: 接続時に `wiki/index.md` と [persona-and-voice.md](../mirage/persona-and-voice.md) 等を `systemInstruction` に初期注入。
-- **Deep Memory（Function Call）**: 過去のエピソードや楽曲履歴を聞かれた際のみローカル `wiki/mirage/*.md` を読んで即答し、セッション終了後に会話ログから `wiki/mirage/` を非同期更新する。
+## 3. 記憶システム（LLM Wiki 2段構成 — 実装・検証済み）
+- **記憶API（`studio/app/api/mirage/memory/route.ts`）**:
+  - `GET /api/mirage/memory`: 接続時の Hot Memory（`owner-profile` + `stage-memories` + `memory-index`）と UI 閲覧用ページ一覧を返却。`?page=` / `?query=` で Deep Memory 検索に対応。
+  - `POST /api/mirage/memory`: `action: "remember"`（会話中の即時統合保存）と `action: "compile_session"`（`MIC OFF` / 手動整理時の会話ログ自動コンパイル、同一話者の連続文字起こしチャンク結合あり）を **OpenRouter `meta/muse-ember-1.1:free`**（環境変数 `MIRAGE_MEMORY_MODEL` で上書き可）メイン、失敗時は **Google AI Studio `gemini-3.5-flash-lite`**（`MIRAGE_FALLBACK_GEMINI_MODEL`）へフォールバックして JSON 出力で実行し、矛盾する古い記述を上書き統合して `wiki/log.md` に履歴追記（両方失敗時は `remember` は決定論的フォールバック追記、`compile_session` は会話ログを消さず保持）。
+- **対話接続＆可視化（`mc.ts` / `useGeminiLive.ts` / `DanceStage.tsx` / `MemoryPanel.tsx`）**:
+  - セッション開始・再接続時に Hot Memory を `systemInstruction` へ自動注入（`lastContextRef` でボイス切替時も記憶を保持）。
+  - 会話中ツール `recall_memory` / `remember_memory` を実装し、右上 `MEMORY` ボタンから MIRAGE の記憶ファイルの中身をリアルタイム確認・手動整理可能。
+  - **完全自動整理トリガー（`DanceStage.tsx`）**: ①会話・曲リクエスト後の30秒アイドル自動整理、②`MIC OFF` およびエラー/タイムアウト切断時の自動整理、③タブ閉じ・リロード時（`pagehide`）の `keepalive` 自動送信（`memoryCompilingRef` 排他制御付き）。

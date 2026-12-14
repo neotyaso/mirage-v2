@@ -5,6 +5,10 @@
 ## Dev（開発アーキテクチャ・計測・技術知見）
 - [dance-pipeline.md](dev/dance-pipeline.md) — GVHMR + HaMeR 30本指ダンスパイプライン、レベル2 Modal コスト最適化（3分曲 約14.6円）、重要バグ解決知見
 - [dialogue-vision-memory.md](dev/dialogue-vision-memory.md) — `gemini-4-live` ボイス切替・試聴機構（日本語拡張115種＋全3,000種対応）、1FPS視覚×MediaPipe連携、LLM Wiki記憶設計
-
+- [3dgs-research.md](dev/3dgs-research.md) — 3DGS 実践リサーチ＆実機検証（`LAM-20K` 60fps WebGL `/head` 統合、`ExAvatar` L40S 全身 167k点 `.ply`、`LHM`/`LHM++` 比較と運用知見）
+ 
 ## Mirage（キャラクター世界観・声・記憶 — 対話システム共用）
+- [memory-index.md](mirage/memory-index.md) — MIRAGE 対話システム用の記憶目次（接続時 Hot Memory 入口）
 - [persona-and-voice.md](mirage/persona-and-voice.md) — MIRAGE のキャラクター設定・採用ボイス（`ja-jp-podcaster-2`）と最終候補3種（`concierge-3` / `storyteller-1`）
+- [owner-profile.md](mirage/owner-profile.md) — オーナーの呼び方・好み・会話の記憶（対話から自動コンパイル更新）
+- [stage-memories.md](mirage/stage-memories.md) — ステージで一緒に踊った曲・印象的なエピソードの記録

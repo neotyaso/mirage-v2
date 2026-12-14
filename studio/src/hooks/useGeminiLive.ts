@@ -159,6 +159,7 @@ export function useGeminiLive(options: UseGeminiLiveOptions = {}) {
   const [state, setState] = useState<GeminiState>("disconnected");
   const [voice, setVoiceState] = useState<string>(options.voice || DEFAULT_VOICE);
   const voiceRef = useRef<string>(options.voice || DEFAULT_VOICE);
+  const lastContextRef = useRef<string | undefined>(undefined);
   const [micActive, setMicActive] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
 
@@ -549,11 +550,13 @@ export function useGeminiLive(options: UseGeminiLiveOptions = {}) {
     const ai = new GoogleGenAI({ apiKey, httpOptions: { apiVersion: "v1alpha" } });
     const handleMessage = handleServerMessage;
     const customPrompt = systemPromptRef.current;
+    if (context !== undefined) lastContextRef.current = context;
+    const effectiveContext = context !== undefined ? context : lastContextRef.current;
     const systemInstruction = customPrompt
-      ? context
-        ? `${customPrompt}\n[状況: ${context}]`
+      ? effectiveContext
+        ? `${customPrompt}\n[状況・記憶]\n${effectiveContext}`
         : customPrompt
-      : systemPromptWith(context);
+      : systemPromptWith(effectiveContext);
     const declarations = toolsRef.current ?? TOOL_DECLARATIONS;
     const session = await ai.live.connect({
       model: MODEL,
