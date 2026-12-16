@@ -1,7 +1,16 @@
 import * as THREE from "three";
 import type { PackedSplats } from "@sparkjsdev/spark";
 
-export type HybridExpressionPreset = "neutral" | "smile" | "talk_demo" | "wink" | "surprised";
+export type HybridExpressionPreset =
+  | "neutral"
+  | "smile"
+  | "talk_demo"
+  | "wink"
+  | "surprised"
+  | "brow_up"
+  | "brow_one"
+  | "cool"
+  | "sad";
 
 export interface HybridExpressionInput {
   audioLevel?: number;
@@ -450,7 +459,7 @@ export function createHybrid3dgsHead(params: {
       weights.mouthUpperUpRight = clamp01(smoothedAudio * 0.16);
       weights.mouthLowerDownLeft = clamp01(smoothedAudio * 0.24 * waveA);
       weights.mouthLowerDownRight = clamp01(smoothedAudio * 0.24 * waveA);
-      weights.browInnerUp = clamp01(smoothedAudio * 0.22);
+      weights.browInnerUp = clamp01(smoothedAudio * 0.35);
     }
 
     // 3. 笑顔・驚きミラーリング + 自然な微微笑
@@ -488,10 +497,26 @@ export function createHybrid3dgsHead(params: {
       weights.cheekSquintLeft = 0.44;
     } else if (preset === "surprised") {
       // eyeWide 単体に自然な目見開き＋上品な口元開きが含まれるため jawOpen を多重加算しない
-      weights.eyeWide = 0.95;
+      weights.eyeWide = 0.92;
       weights.eyeWideLeft = 0.78;
       weights.eyeWideRight = 0.78;
-      weights.browInnerUp = 0.75;
+      weights.browInnerUp = 0.85;
+      weights.smile = 0.0;
+    } else if (preset === "brow_up") {
+      weights.browInnerUp = 0.95;
+      weights.smile = 0.08;
+    } else if (preset === "brow_one") {
+      // クールな片眉クイッ（左眉リフト＋微笑顔）
+      weights.browRaiseLeft = 1.0;
+      weights.browFurrow = 0.12;
+      weights.smile = 0.28;
+    } else if (preset === "cool") {
+      // RE:4 カットシーン風の真剣・キリッ眉
+      weights.browFurrow = 0.95;
+      weights.smile = 0.0;
+    } else if (preset === "sad") {
+      // 眉頭が優しく上がる困り眉
+      weights.browSad = 0.95;
       weights.smile = 0.0;
     }
 

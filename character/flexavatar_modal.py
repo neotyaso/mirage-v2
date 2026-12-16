@@ -757,7 +757,7 @@ def export_flexavatar_morphs(
         v[1] += 1.6
         v[4] += 1.4
 
-    specs = {
+    base_specs = {
         "jawOpen": make_ex(mod_jaw_open),
         "mouthFunnel": make_ex(mod_mouth_funnel),
         "mouthPucker": make_ex(mod_mouth_pucker),
@@ -765,7 +765,6 @@ def export_flexavatar_morphs(
         "eyeBlinkLeft": make_ex(mod_blink_l),
         "eyeBlinkRight": make_ex(mod_blink_r),
         "eyeWide": make_ex(mod_eye_wide),
-        "browInnerUp": make_ex(mod_brow_up),
     }
 
     C0 = 0.28209479177387814
@@ -803,8 +802,74 @@ def export_flexavatar_morphs(
         pose.look_at(Vec3(0.0, 0.0, -0.05), up=Vec3(0.0, 1.0, 0.0))
         cam = pose_to_rendercam(pose, intr, resolution, resolution)
 
+        # ニュートラル基準画像（眉比較 2x2 用）
+        ren_base = render_distwar(cam, gm_base, PipelineParams2(), bg)
+        neutral_img = (ren_base["render"].clamp(0, 1).permute(1, 2, 0).detach().cpu().numpy() * 255).astype(np.uint8)
+
+        # FLAME exp[0:30] を自動スキャンして「眉上げ / キリッ(眉ひそめ) / 困り眉」の最適ベクトルを算出
+        inner_brow_m = (
+            (base_xyz[:, 1] > 0.036) & (base_xyz[:, 1] < 0.058)
+            & (base_xyz[:, 2] > 0.008) & (np.abs(base_xyz[:, 0]) >= 0.008) & (np.abs(base_xyz[:, 0]) <= 0.030)
+            & (base_op > 0.12)
+        )
+        outer_brow_m = (
+            (base_xyz[:, 1] > 0.036) & (base_xyz[:, 1] < 0.062)
+            & (base_xyz[:, 2] > -0.005) & (np.abs(base_xyz[:, 0]) > 0.030) & (np.abs(base_xyz[:, 0]) <= 0.064)
+            & (base_op > 0.12)
+        )
+        mouth_m = (
+            (base_xyz[:, 1] > -0.068) & (base_xyz[:, 1] < -0.024)
+            & (base_xyz[:, 2] > 0.005) & (np.abs(base_xyz[:, 0]) < 0.045)
+            & (base_op > 0.12)
+        )
+        inner_sign_x = np.sign(base_xyz[inner_brow_m, 0])
+
+        n_scan = 30
+        probe_sigma = 2.5
+        scores_raise = np.zeros(n_scan, dtype=np.float32)
+        scores_furrow = np.zeros(n_scan, dtype=np.float32)
+        scores_sad = np.zeros(n_scan, dtype=np.float32)
+        for k in range(n_scan):
+            v_p = neutral_np.copy()
+            v_p[k] += probe_sigma
+            p_xyz, _, _ = extract_arrays(decode_gm(v_p))
+            d_p = p_xyz - base_xyz
+            dy_in = float(d_p[inner_brow_m, 1].mean()) * 1000.0
+            dy_out = float(d_p[outer_brow_m, 1].mean()) * 1000.0
+            inward_dx = float((-inner_sign_x * d_p[inner_brow_m, 0]).mean()) * 1000.0
+            mouth_move = float(np.linalg.norm(d_p[mouth_m], axis=1).mean()) * 1000.0
+            penalty = 1.0 / (1.0 + 0.35 * mouth_move)
+            scores_raise[k] = (dy_in + 0.9 * dy_out) * penalty
+            scores_furrow[k] = (-(dy_in + 0.55 * dy_out) + 0.9 * inward_dx) * penalty
+            scores_sad[k] = (1.25 * dy_in - 0.85 * dy_out + 0.35 * inward_dx) * penalty
+
+        def build_brow_vec(scores: np.ndarray, l2_norm: float, max_abs: float = 2.6, top_k: int = 8) -> tuple[np.ndarray, list[tuple[int, float]]]:
+            idx = np.argsort(np.abs(scores))[::-1][:top_k]
+            w = np.zeros(n_scan, dtype=np.float32)
+            w[idx] = scores[idx]
+            norm = float(np.linalg.norm(w))
+            if norm > 1e-6:
+                w = np.clip(w * (l2_norm / norm), -max_abs, max_abs)
+            v = neutral_np.copy()
+            v[:n_scan] += w
+            top_info = [(int(i), round(float(w[i]), 2)) for i in idx[:5]]
+            return v, top_info
+
+        brow_raise_ex, info_raise = build_brow_vec(scores_raise, l2_norm=4.2, max_abs=2.8)
+        brow_furrow_ex, info_furrow = build_brow_vec(scores_furrow, l2_norm=4.0, max_abs=2.6)
+        brow_sad_ex, info_sad = build_brow_vec(scores_sad, l2_norm=4.0, max_abs=2.6)
+        print(f"[morphs] Auto-discovered FLAME brow PCs: raise={info_raise}, furrow={info_furrow}, sad={info_sad}", flush=True)
+
+        specs = {
+            **base_specs,
+            "browInnerUp": brow_raise_ex,
+            "browFurrow": brow_furrow_ex,
+            "browSad": brow_sad_ex,
+        }
+
         npz_dict: dict[str, np.ndarray] = {}
         preview_imgs: dict[str, np.ndarray] = {}
+        brow_preview_imgs: dict[str, np.ndarray] = {"neutral": neutral_img}
         for name, ex_np in specs.items():
             gm_t = decode_gm(ex_np)
             t_xyz, t_rgb, t_op = extract_arrays(gm_t)
@@ -815,10 +880,20 @@ def export_flexavatar_morphs(
             npz_dict[f"{name}_drgb"] = d_rgb
             npz_dict[f"{name}_dop"] = d_op
             max_mm = float(np.linalg.norm(t_xyz - base_xyz, axis=1).max() * 1000.0)
-            print(f"[morphs] Target {name}: max_disp={max_mm:.2f} mm, max_drgb={float(np.abs(t_rgb - base_rgb).max()):.3f}", flush=True)
-            if name in ("jawOpen", "smile", "eyeBlinkLeft", "eyeWide"):
+            brow_in_mm = float((t_xyz - base_xyz)[inner_brow_m, 1].mean() * 1000.0)
+            brow_out_mm = float((t_xyz - base_xyz)[outer_brow_m, 1].mean() * 1000.0)
+            print(
+                f"[morphs] Target {name}: max_disp={max_mm:.2f} mm, brow_dy(in/out)={brow_in_mm:+.2f}/{brow_out_mm:+.2f} mm, "
+                f"max_drgb={float(np.abs(t_rgb - base_rgb).max()):.3f}",
+                flush=True,
+            )
+            if name in ("jawOpen", "smile", "eyeBlinkLeft", "eyeWide", "browInnerUp", "browFurrow", "browSad"):
                 ren = render_distwar(cam, gm_t, PipelineParams2(), bg)
-                preview_imgs[name] = (ren["render"].clamp(0, 1).permute(1, 2, 0).detach().cpu().numpy() * 255).astype(np.uint8)
+                img_u8 = (ren["render"].clamp(0, 1).permute(1, 2, 0).detach().cpu().numpy() * 255).astype(np.uint8)
+                if name in ("jawOpen", "smile", "eyeBlinkLeft", "eyeWide"):
+                    preview_imgs[name] = img_u8
+                if name in ("browInnerUp", "browFurrow", "browSad"):
+                    brow_preview_imgs[name] = img_u8
 
         # 2x2 表情目視チェック PNG (jawOpen / smile / wink / surprised)
         tiles = [preview_imgs[k] for k in ("jawOpen", "smile", "eyeBlinkLeft", "eyeWide")]
@@ -829,13 +904,23 @@ def export_flexavatar_morphs(
         grid_path = Path("/tmp/morphs_preview.png")
         Image.fromarray(grid).save(grid_path)
 
+        # 2x2 眉表情チェック PNG (neutral / browInnerUp / browFurrow / browSad)
+        b_tiles = [brow_preview_imgs[k] for k in ("neutral", "browInnerUp", "browFurrow", "browSad")]
+        b_grid = np.concatenate(
+            [np.concatenate([b_tiles[0], b_tiles[1]], axis=1), np.concatenate([b_tiles[2], b_tiles[3]], axis=1)],
+            axis=0,
+        )
+        b_grid_path = Path("/tmp/brows_preview.png")
+        Image.fromarray(b_grid).save(b_grid_path)
+
         npz_path = Path("/tmp/mirage_flexavatar_morphs_raw.npz")
         np.savez_compressed(npz_path, **npz_dict)
 
-    print(f"[morphs] Exported 8 FLAME morphs in {time.time() - t0:.1f}s ({npz_path.stat().st_size / 1024 / 1024:.2f} MB)", flush=True)
+    print(f"[morphs] Exported {len(specs)} FLAME morphs in {time.time() - t0:.1f}s ({npz_path.stat().st_size / 1024 / 1024:.2f} MB)", flush=True)
     return {
         "mirage_flexavatar_morphs_raw.npz": npz_path.read_bytes(),
         "morphs_preview.png": grid_path.read_bytes(),
+        "brows_preview.png": b_grid_path.read_bytes(),
     }
 
 

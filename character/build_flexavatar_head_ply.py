@@ -152,24 +152,32 @@ def main() -> None:
         in_expr_zone = (h_xyz[ex_offset:, 2] > -0.048) & (h_xyz[ex_offset:, 1] < 0.185)
         # 目・眉系モーフは上顔面 (y >= 0.095) に限定し、口・唇・歯への干渉・黒ずみを完全防止
         upper_face_w = np.clip((h_xyz[ex_offset:, 1] - 0.095) / 0.020, 0.0, 1.0).astype(np.float32)
+        # 片眉クイッ用の滑らかな左右マスク（x=0 付近 ±1.2cm でシームレスにフェード）
+        left_w = np.clip((h_xyz[ex_offset:, 0] + 0.012) / 0.024, 0.0, 1.0).astype(np.float32)
+        right_w = (1.0 - left_w).astype(np.float32)
+
+        def append_target(t_name: str, dxyz_t: np.ndarray, drgb_t: np.ndarray, dop_t: np.ndarray) -> None:
+            pos_mag = np.linalg.norm(dxyz_t, axis=1)
+            rgb_mag = np.abs(drgb_t).max(axis=1)
+            op_mag = np.abs(dop_t)
+            active = in_expr_zone & ((pos_mag >= 0.0014) | (rgb_mag >= 0.075) | (op_mag >= 0.085))
+            out_idx = (ex_offset + np.nonzero(active)[0]).astype(np.uint32)
+            target_entries_raw.append((t_name, out_idx, dxyz_t[active], drgb_t[active], dop_t[active]))
+            affected_set.update(out_idx.tolist())
 
         for name in target_names:
             dxyz = npz[f"{name}_dxyz"].astype(np.float32)[kept_flex_indices] * total_delta_scale
             drgb = npz[f"{name}_drgb"].astype(np.float32)[kept_flex_indices]
             dop = npz[f"{name}_dop"].astype(np.float32)[kept_flex_indices]
-            if name in ("browInnerUp", "eyeBlinkLeft", "eyeBlinkRight"):
+            if name in ("browInnerUp", "browFurrow", "browSad", "eyeBlinkLeft", "eyeBlinkRight"):
                 dxyz = dxyz * upper_face_w[:, None]
                 drgb = drgb * upper_face_w[:, None]
                 dop = dop * upper_face_w
-
-            pos_mag = np.linalg.norm(dxyz, axis=1)
-            rgb_mag = np.abs(drgb).max(axis=1)
-            op_mag = np.abs(dop)
-            active = in_expr_zone & ((pos_mag >= 0.0014) | (rgb_mag >= 0.075) | (op_mag >= 0.085))
-
-            out_idx = (ex_offset + np.nonzero(active)[0]).astype(np.uint32)
-            target_entries_raw.append((name, out_idx, dxyz[active], drgb[active], dop[active]))
-            affected_set.update(out_idx.tolist())
+            append_target(name, dxyz, drgb, dop)
+            if name == "browInnerUp":
+                # 片眉上げ（クール / 挑発表情）用に左右独立モーフを自動生成
+                append_target("browRaiseLeft", dxyz * left_w[:, None], drgb * left_w[:, None], dop * left_w)
+                append_target("browRaiseRight", dxyz * right_w[:, None], drgb * right_w[:, None], dop * right_w)
 
     affected_sorted = np.array(sorted(affected_set), dtype=np.uint32)
     out_to_slot = np.full(len(head), -1, dtype=np.int32)

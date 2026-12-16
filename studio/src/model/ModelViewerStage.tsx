@@ -601,6 +601,10 @@ export function ModelViewerStage() {
                         ["talk_demo", "口パク"],
                         ["wink", "ウィンク"],
                         ["surprised", "驚き"],
+                        ["brow_up", "眉上げ"],
+                        ["brow_one", "片眉クイッ"],
+                        ["cool", "キリッ"],
+                        ["sad", "困り眉"],
                       ] as const
                     ).map(([id, label]) => (
                       <button
