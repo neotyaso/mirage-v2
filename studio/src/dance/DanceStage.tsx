@@ -53,6 +53,7 @@ const clipForStyle = (style: DanceStyle, mixamo: boolean): string =>
 const clipStartOffset = (_name: string): number => 0;
 import { takeRootMotion, toClip, type MotionData } from "./motion-clips";
 import { loadVrmRig, type VrmRig } from "./vrm";
+import { createHybrid3dgsHead, type Hybrid3dgsHeadController } from "./hybrid3dgsHead";
 import { DJ_SYSTEM_PROMPT, DJ_TOOLS } from "./mc";
 import {
   MARKS,
@@ -79,6 +80,7 @@ type StageApi = {
   setClip: (clip: string, bpm: number) => void;
   setMuted: (muted: boolean) => void;
   setDucked: (ducked: boolean) => void;
+  setHead3dgs: (enabled: boolean) => void;
   stopMusic: (fadeBars?: number) => void;
   playTrack: (trackId: TrackId) => void;
   walkTo: (mark: MarkId) => void;
@@ -115,6 +117,10 @@ export function DanceStage() {
   const [camFixed, setCamFixed] = useState(false);
   const camFixedRef = useRef(false);
   camFixedRef.current = camFixed;
+  const [head3dgsOn, setHead3dgsOn] = useState(true);
+  const head3dgsOnRef = useRef(true);
+  head3dgsOnRef.current = head3dgsOn;
+  const [head3dgsStatus, setHead3dgsStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
   const [visionOn, setVisionOn] = useState(false);
   const [visionPreviewOpen, setVisionPreviewOpen] = useState(true);
   const [visionStatus, setVisionStatus] = useState<"off" | "loading" | "standby" | "streaming" | "local">("off");
@@ -142,6 +148,7 @@ export function DanceStage() {
   const memoryCompilingRef = useRef(false);
   const lastAutoAttemptSigRef = useRef("");
   const geminiLogRef = useRef<Array<{ role: string; text: string }>>([]);
+  const geminiOutLevelRef = useRef(0);
   const prevGeminiStateRef = useRef<string>("disconnected");
   const recordPlayedSong = useCallback((song: string) => {
     const clean = song.trim();
@@ -729,6 +736,7 @@ export function DanceStage() {
     };
 
     // 既定は MIRAGE オリジナル (mirage_final.glb) / ?avatar=michelle / ?avatar=robot / ?avatar=vrm
+    let hybridHead: Hybrid3dgsHeadController | null = null;
     const avatar = new URLSearchParams(window.location.search).get("avatar") ?? "mixamo";
     if (avatar !== "vrm") {
       const charDef = avatar === "robot" ? ROBOT : avatar === "michelle" ? MICHELLE : undefined;
@@ -737,6 +745,18 @@ export function DanceStage() {
           if (disposed) return;
           robotRoot.add(rig.model);
           mirageExpr = createMirageExpressionController(rig.model);
+          if (!charDef) {
+            const headParam = new URLSearchParams(window.location.search).get("head3dgs");
+            const initOn = headParam !== "0" && head3dgsOnRef.current;
+            setHead3dgsOn(initOn);
+            hybridHead = createHybrid3dgsHead({
+              renderer,
+              scene,
+              model: rig.model,
+              initialEnabled: initOn,
+              onStatusChange: (s) => setHead3dgsStatus(s),
+            });
+          }
           mixer = rig.mixer;
           mixamoRetarget = rig.retarget;
           mixamoToClip = rig.toMotionClip;
@@ -818,6 +838,10 @@ export function DanceStage() {
       setClip,
       setMuted: (m) => audio.setMuted(m),
       setDucked: (d) => audio.setDucked(d),
+      setHead3dgs: (on) => {
+        head3dgsOnRef.current = on;
+        hybridHead?.setEnabled(on);
+      },
       stopMusic: (fadeBars = 1) => {
         const stop = () => {
           learnedStream = null;
@@ -1308,6 +1332,11 @@ export function DanceStage() {
         targetZ: stageZ,
       });
 
+      hybridHead?.update({
+        audioLevel: geminiOutLevelRef.current,
+        smile: f.presentRef.current ? f.expressionRef.current.smile : 0,
+        surprised: f.presentRef.current ? f.expressionRef.current.surprised : 0,
+      });
       composer.render();
     };
     raf = requestAnimationFrame(animate);
@@ -1316,6 +1345,8 @@ export function DanceStage() {
       disposed = true;
       cancelAnimationFrame(raf);
       window.removeEventListener("resize", resize);
+      hybridHead?.dispose();
+      hybridHead = null;
       audio.dispose();
       composer.dispose();
       pmrem.dispose();
@@ -1464,6 +1495,7 @@ export function DanceStage() {
   };
 
   geminiLogRef.current = gemini.log.map((entry) => ({ role: entry.role, text: entry.text }));
+  geminiOutLevelRef.current = gemini.outLevel;
 
   const compileSessionMemory = useCallback(
     async (opts?: { auto?: boolean }) => {
@@ -1687,6 +1719,23 @@ export function DanceStage() {
                   ? "VISION: STANDBY"
                   : "VISION: ON"
               : "VISION: OFF"}
+          </button>
+          <button
+            type="button"
+            className={`dj-icon ${head3dgsOn ? "is-vision-on" : ""}`}
+            onClick={() => {
+              const next = !head3dgsOn;
+              setHead3dgsOn(next);
+              apiRef.current?.setHead3dgs(next);
+            }}
+            aria-pressed={head3dgsOn}
+            title="PBR 5本指ボディ × 3DGS RE:4級ヘッドのハイブリッド表示を切り替え"
+          >
+            {head3dgsStatus === "loading"
+              ? "3DGS HEAD…"
+              : head3dgsOn
+                ? "3DGS HEAD: ON"
+                : "3DGS HEAD: OFF"}
           </button>
           <MemoryPanel
             version={memoryVersion}

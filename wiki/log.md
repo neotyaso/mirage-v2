@@ -15,3 +15,10 @@
 - 2026-12-11 [Research/Strategy]: `/Users/apple/video/wiki/`（`gane.wav` × Remotion MV 戦略）を踏まえ案 C を深掘り。`aigc3d/LAM`（顔ドアップ＋52 ARKit＋WebGL 60fps）と `ExAvatar`（10秒 I2V 回転動画→全身 SMPL-X 個別最適化）の2段階パイプラインを `wiki/dev/3dgs-research.md` に統合。
 - 2026-12-12 [Verify]: Google Flow（`Omni 1.2 Flash`・`9:16` 縦長・全6視点素材・1080p アップスケール）で完全一貫の 360° 回転動画（`character/exavatar_input/mirage_omni12_1080p.mp4`）を自動取得。並行して `character/lam_head_modal.py`（`LAM-20K`）で RE:4 級の顔ドアップ 3DGS 動画（`character/lam_preview/mirage_LAM20K_Look_In_My_Eyes.mp4`）と、1080p 均等 8 視点の `LHM++` 160,000 点 `.ply` を生成完了。
 - 2026-12-13 [Feature/Verify]: Track A（`LAM-20K` → Blender 5.3 → `mirage_lam_head.zip` → Next.js `/head` 60fps WebGL リアルタイム対話＋視線追従＋透過背景）と Track B（`ExAvatar` Modal L40S 全身 3DGS 個別学習・167,390 点 `.ply` & 360° 動画）の両トラックを完了・検証し `wiki/dev/3dgs-research.md` を更新。
+- 2026-12-14 [MirageMemory]: ユーザーの仕事内容（課題解決・ワークショップ・顧客の潜在ニーズの引き出し）やチームの近況（2年目リーダーの鈴木君の活躍）をオーナープロフィールに追記しました。
+- 2026-12-14 [MirageMemory]: オーナーの仕事内容（受託開発、システム開発メイン、プライム案件6割超え）に関する詳細情報を追加しました。
+- 2026-12-14 [MirageMemory]: ユーザーの仕事に関する詳細（「カイコク」の紹介、鈴木君が担当している文化シヤッターの業務システム刷新プロジェクトの具体例）を追記しました。
+- 2026-12-14 [MirageMemory]: オーナーの仕事における開発文化（朝会・夕会、ワンオンワン、AIの活用方針など）の詳細なこだわりを追加
+- 2026-12-14 [MirageMemory]: 社内の懇親会や役員との積極的なコミュニケーションが自身の仕事の好循環を生んでいるというエピソードを追加しました。
+- 2026-12-14 [MirageMemory]: メンバー（松本さん）の紹介や、カイコモドで良かったこと（色々な仕事を任せてもらえること）、技術力だけでなくコミュニケーションや提案力が重要という価値観を追加
+- 2026-12-16 [Feature/Verify]: PostgreSQL 17 + Drizzle ORM（正規化5テーブル・LLM Wiki デュアルライト・`/api/mirage/db`・`/studio/sessions`）を構築。さらに 3DGS 頭部を `FlexAvatar (CVPR 2026 / FLEX-1)` の8アングル 360° 暗背景ダイレクト最適化（53,692点 / 3.48 MB・継ぎ目ゼロ）へ刷新し、`@sparkjsdev/spark 2.4`（`preBlurAmount=0.22, blurAmount=0`）で PBR 5本指ボディと統合した `/model` ビューア＆`/dance` を実機検証完了。`wiki/dev/3dgs-research.md`・`wiki/dev/database.md`・`wiki/index.md` を更新。

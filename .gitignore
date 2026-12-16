@@ -39,5 +39,10 @@ character/lam_oac_template/
 character/*_preview/
 character/*_preview_*/
 character/exavatar_input/
+character/flexavatar_input/
+character/flexavatar_back_guides/
+character/flexavatar_back_views/
 character/lhmpp_views/
 character/lhmpp_views_*/
+studio/public/models/mirage/mirage_exavatar_neutral.ply
+studio/public/models/mirage/mirage_hybrid_fullbody.ply

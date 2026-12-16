@@ -2,6 +2,20 @@ import { NextRequest, NextResponse } from "next/server";
 import fs from "node:fs/promises";
 import { existsSync } from "node:fs";
 import path from "node:path";
+import {
+  recordCompiledSessionInDb,
+  rememberFactInDb,
+  searchMirageDb,
+  type MemoryCategory,
+  type StageMode,
+} from "@/src/db/mirageRepo";
+
+function toDbCategory(raw?: string): MemoryCategory {
+  const v = (raw ?? "").toLowerCase();
+  if (v.includes("stage")) return "stage";
+  if (v.includes("persona") || v.includes("voice")) return "persona";
+  return "owner";
+}
 
 export const dynamic = "force-dynamic";
 
@@ -237,10 +251,12 @@ export async function GET(req: NextRequest) {
       const hay = `${p.id}\n${p.content}`.toLowerCase();
       return terms.some((t) => hay.includes(t));
     });
+    const dbHits = await searchMirageDb(queryParam).catch(() => null);
     return NextResponse.json({
       ok: true,
       query: queryParam,
       matches: hits.map((h) => ({ id: h.id, content: h.content })),
+      dbMatches: dbHits,
     });
   }
 
@@ -266,6 +282,8 @@ export async function POST(req: NextRequest) {
     action?: "remember" | "compile_session";
     category?: string;
     fact?: string;
+    stageMode?: StageMode;
+    voiceId?: string;
     transcript?: Array<{ role: string; text: string }>;
     playedSongs?: string[];
   };
@@ -307,6 +325,13 @@ export async function POST(req: NextRequest) {
     await fs.writeFile(filePath, nextMd, "utf-8");
     const summary = compiled?.summary?.trim() || `${pageId}.md に「${fact.slice(0, 60)}」を記録`;
     await appendWikiLog(summary);
+    const dbMemory = await rememberFactInDb({
+      category: toDbCategory(body.category ?? pageId),
+      fact,
+    }).catch((e) => {
+      console.error("[mirage/memory] DB remember failed:", e);
+      return null;
+    });
 
     return NextResponse.json({
       ok: true,
@@ -315,6 +340,7 @@ export async function POST(req: NextRequest) {
       model: provider === "openrouter" ? COMPILER_MODEL : provider === "gemini" ? FALLBACK_GEMINI_MODEL : "fallback",
       summary,
       content: nextMd,
+      dbMemoryId: dbMemory?.id ?? null,
     });
   }
 
@@ -339,6 +365,7 @@ export async function POST(req: NextRequest) {
       ownerProfile?: string | null;
       stageMemories?: string | null;
       logSummary?: string;
+      facts?: Array<{ category?: string; fact: string; importance?: number }>;
     }>(
       `あなたは対話型AIキャラクター MIRAGE の LLM Wiki 記憶コンパイラです。\n` +
         `今日の会話ログと再生・ダンスした曲から、今後も覚えておく価値のある永続情報（相手の名前・呼び方・好み・仕事や日常の近況・好きな曲やアーティスト・印象的な出来事や約束）だけを抽出し、既存ページへ統合更新してください。\n` +
@@ -346,14 +373,38 @@ export async function POST(req: NextRequest) {
         `- 「こんにちは」「ありがとう」「テスト」だけの雑談など、記憶に残す価値がない場合は changed: false にする\n` +
         `- 変更があるページだけ最新全文を返し、変更不要なページは null にする\n` +
         `- 更新するページは「最終更新: ${todayJst()}」にし、プレースホルダ（「（まだ未登録...）」等）を消して簡潔な日本語 Markdown に整理する\n` +
-        `- 既存の重要な記憶を勝手に消さない（矛盾する古い情報だけ新しい情報で上書きする）\n\n` +
+        `- 既存の重要な記憶を勝手に消さない（矛盾する古い情報だけ新しい情報で上書きする）\n` +
+        `- 新規に抽出した永続ファクトがあれば facts 配列（最大5件）にも構造化して入れる\n\n` +
         `--- 既存 owner-profile.md ---\n${ownerMd}\n\n` +
         `--- 既存 stage-memories.md ---\n${stageMd}\n\n` +
         `--- 今回踊った曲 ---\n${songsText}\n\n` +
         `--- 今回の会話ログ ---\n${convText}\n\n` +
         `出力 JSON 形式:\n` +
-        `{"changed": true|false, "ownerProfile": "全文またはnull", "stageMemories": "全文またはnull", "logSummary": "変更点の1行要約"}`,
+        `{"changed": true|false, "ownerProfile": "全文またはnull", "stageMemories": "全文またはnull", "logSummary": "変更点の1行要約", "facts": [{"category": "owner|stage|persona", "fact": "簡潔な事実", "importance": 1-10}]}`,
     );
+
+    // 記憶変更の有無に関わらず、会話セッションと全ターンを PostgreSQL へ 1 トランザクションで保存
+    const dbSession = await recordCompiledSessionInDb({
+      stageMode: body.stageMode ?? "dance",
+      voiceId: body.voiceId ?? null,
+      summary: compiled?.logSummary?.trim() || "",
+      provider,
+      transcript: transcript.map((t) => ({
+        role: t.role === "user" ? "user" : "assistant",
+        text: t.text,
+      })),
+      facts: (compiled?.facts ?? [])
+        .filter((f) => f && typeof f.fact === "string" && f.fact.trim().length > 0)
+        .map((f) => ({
+          category: toDbCategory(f.category),
+          fact: f.fact,
+          importance: typeof f.importance === "number" ? f.importance : 6,
+        })),
+      playedSongs,
+    }).catch((e) => {
+      console.error("[mirage/memory] DB session persist failed:", e);
+      return null;
+    });
 
     if (!compiled || !compiled.changed) {
       return NextResponse.json({
@@ -361,6 +412,7 @@ export async function POST(req: NextRequest) {
         changed: false,
         provider,
         model: provider === "openrouter" ? COMPILER_MODEL : provider === "gemini" ? FALLBACK_GEMINI_MODEL : "none",
+        dbSession,
       });
     }
 
@@ -385,6 +437,7 @@ export async function POST(req: NextRequest) {
       model: provider === "openrouter" ? COMPILER_MODEL : provider === "gemini" ? FALLBACK_GEMINI_MODEL : "none",
       updatedPages,
       summary: compiled.logSummary ?? "",
+      dbSession,
     });
   }
 

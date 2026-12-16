@@ -1,6 +1,6 @@
 # 3D Gaussian Splatting (3DGS) 実践リサーチ（MIRAGE 導入向け）
 
-最終更新: 2026-12-13
+最終更新: 2026-12-16
 
 MIRAGE の現行構成（Next.js 16 + Three.js `0.185.0` + `mirage_final.glb` + GVHMR/HaMeR 30本指ダンス + 60fps MediaPipe 表情/視線追従）の見た目を 3DGS で引き上げるための実践調査まとめ。
 
@@ -77,3 +77,20 @@ MIRAGE の現行構成（Next.js 16 + Three.js `0.185.0` + `mirage_final.glb` + 
   - **目視評価**: 衣装・網タイツの編み目・レザーブーツ・シースルー袖・背面シルエットまで全周 360° 破綻なく最高密度で再現。一方、全身動画内の顔解像度（約 120px）の制約から顔ドアップ精細度は `LAM-20K` が圧倒的優位。
   - **GPU コスト・速度実測**: `batch_size=1` FP32 3DGS 学習では **Modal L40S (`0.55秒/itr`, 約 8.4分/epoch)** が **A10G (`0.91秒/itr`, 約 13.8分/epoch)** より 1.65 倍高速（3 epoch 約 28 分・約 $0.90）。FP32 単精度性能重視のため A100 より L40S が最適。
   - **互換知見**: Modal ランタイムが `sitecustomize.py` を上書きするため `.pth` フックで `chumpy` / NumPy 互換を注入。`DECA` は `LandmarksType._2D → TWO_D`、`torchgeometry==0.1.2` は PyTorch 2.x の bool マスク減算禁止へ `.float()` パッチ、PyTorch 2.1 ビルド時は `setuptools<81`（`pkg_resources` 維持）が必要。
+
+## 6. 最終採用アーキテクチャ：PBR 5本指ボディ × `FlexAvatar` 360° 3DGS 頭部（2026-12-16 実機完了）
+- **最終決定構成**:
+  - **ボディ＋5本指ハンド＋衣装**: 既存 PBR 3D メッシュ（`studio/public/models/mirage/mirage_final.glb`, 65ボーン Mixamo, GVHMR+HaMeR 30本指ダンス完全対応）。
+  - **頭部・顔・髪（360°完全一体）**: **`FlexAvatar`（CVPR 2026 / `tobias-kirschstein/flexavatar`, `FLEX-1`）** を Modal L40S で 8アングル 360° 暗背景ダイレクト最適化（560 ステップ）し、単一 `.ply`（`studio/public/models/mirage/mirage_3dgs_head.ply`, **53,692 ガウシアン / 3.48 MB**）として `@sparkjsdev/spark 2.4.0` で `mixamorig:Head` へリアルタイムマウント。
+  - **専用ビューア & ダンス統合**: `/model`（360° ズーム・モデル比較・表情テスト・微調整スライダー）および `/dance` ステージへ統合（`studio/src/dance/hybrid3dgsHead.ts`）。
+- **突破した 4 つの重要技術知見（再発防止メモ）**:
+  1. **Spark 鮮明化（`/head` と同等のキレ再現）**: `SparkRenderer` 既定の `blurAmount: 0.3` は `rgba.a *= sqrt(detOrig / det)` で極小スプラット（まつ毛・毛先・シルバーピアス）の不透明度を大幅に減衰させてボケさせる。**`preBlurAmount: 0.22, blurAmount: 0.0`** を指定することで `gaussian-splat-renderer-for-lam`（`antialiased=false`）とシェーダー数式が完全一致し、キレが劇的に向上する。
+  2. **`FlexAvatar` PLY エンコーディング差**: `FlexAvatar` の `gm.save_ply()` は標準 3DGS の `logit(opacity)` / `log(scale)` ではなく **線形値（`opacity ∈ [0..1]`, `scale ∈ [0..0.01m]`）** を書き出す。`character/build_flexavatar_head_ply.py` で必ず `logit()`・`log()` へ変換してから Spark へ渡す。
+  3. **暗背景ダイレクト最適化（髪の白モヤ完全撲滅）**: `example_data.py` の `MODNet`＋白背景 `(255,255,255)` 合成は「暗背景×黒髪」の毛先を白くボカしてしまう。初期化だけ標準白背景 `batch` を使い、最適化ループは **元画像の暗スタジオ背景色そのまま（`render_bg_color=[studio_bg]`）** で回すことで、横髪・毛先まで前髪と同一の1本1本サラサラ艶黒毛束を直接生成できた。
+  4. **背面 180° の 0px 精密教師データ化（継ぎ目ゼロ化）**: `Pixel3DMM` は背面をトラッキングできないため、5アングル最適化の 360° 回転動画（`circle_around_axis(120)`）から厳密ポーズの3フレーム（`105=135°`, `0=180°`, `15=225°`）をガイド抽出し、シルエット無改変で高精細化した背面3枚を同一の解析カメラポーズで同時最適化（計8アングル）。これにより `ExAvatar` 後頭部パッチ不要の完全1本化を実現。
+- **環境・重みキャッシュ知見**:
+  - Modal Volume `mirage-flexavatar-cache` に `FLEX-1/ckpt-900k.pt`（696 MB）・Pixel3DMM（`SimonGiebenhain/Pixel3dmm` / `alexnasa/pixel3dmm`）・MODNet（`DavG25/modnet-pretrained-models`）・`mirage_5v` トラッキング＆`avatar_code_darkbg_back3_steps560.pt` を永久キャッシュ（Google Drive 制限を HuggingFace 直リンクで完全回避）。FLAME は `mirage-exavatar-cache` の `FLAME2020/generic_model.pkl` を再利用。
+  - Modal Python 3.11 での C/CUDA 拡張ビルドは `clang -> gcc` / `clang++ -> g++` リンクおよび `scipy.integrate.simps = simpson` の `.pth` 互換フックで解決。
+- **次ステップ**:
+  1. キャッシュ済み `avatar_code_darkbg_back3_steps560.pt` の FLAME 表情デコーダから 16 種リアルタイム表情モーフ（口パク・まばたき・笑顔・ウィンク・驚き）を書き出し。
+  2. `mixamorig:Head` のワールド加速度・回転速度に連動する **60fps スプリング物理（毛先重みグラデーション）** でダンス中のボブ髪揺れを実装。

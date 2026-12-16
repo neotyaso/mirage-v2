@@ -1,8 +1,10 @@
 allowBuilds:
   '@google/genai': true
+  esbuild: true
   protobufjs: true
   unrs-resolver: true
 onlyBuiltDependencies:
   - "@google/genai"
+  - esbuild
   - protobufjs
   - unrs-resolver
