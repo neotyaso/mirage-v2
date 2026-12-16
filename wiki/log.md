@@ -22,3 +22,4 @@
 - 2026-12-14 [MirageMemory]: 社内の懇親会や役員との積極的なコミュニケーションが自身の仕事の好循環を生んでいるというエピソードを追加しました。
 - 2026-12-14 [MirageMemory]: メンバー（松本さん）の紹介や、カイコモドで良かったこと（色々な仕事を任せてもらえること）、技術力だけでなくコミュニケーションや提案力が重要という価値観を追加
 - 2026-12-16 [Feature/Verify]: PostgreSQL 17 + Drizzle ORM（正規化5テーブル・LLM Wiki デュアルライト・`/api/mirage/db`・`/studio/sessions`）を構築。さらに 3DGS 頭部を `FlexAvatar (CVPR 2026 / FLEX-1)` の8アングル 360° 暗背景ダイレクト最適化（53,692点 / 3.48 MB・継ぎ目ゼロ）へ刷新し、`@sparkjsdev/spark 2.4`（`preBlurAmount=0.22, blurAmount=0`）で PBR 5本指ボディと統合した `/model` ビューア＆`/dance` を実機検証完了。`wiki/dev/3dgs-research.md`・`wiki/dev/database.md`・`wiki/index.md` を更新。
+- 2026-12-16 [Feature/Verify]: `FlexAvatar` 360° 3DGS 頭部へ v2 統合ランタイム（60fps スプリング髪揺れ物理 `10,737` 点 ＋ FLAME 8表情 `dxyz+drgb+dop` モーフ `2.52 MB`）を実装し、`/model` の「ダンス」再生修正・上顔面マスクによる「驚き」歯黒ずみ解消を含め実機検証完了。`wiki/dev/3dgs-research.md`・`wiki/index.md` を更新。

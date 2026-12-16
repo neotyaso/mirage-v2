@@ -638,6 +638,207 @@ def run_flexavatar_pipeline(
     return results
 
 
+@app.function(
+    image=gpu_image,
+    gpu="L40S",
+    volumes={"/cache": flex_vol, "/exavatar_cache": exavatar_vol},
+    timeout=900,
+)
+def export_flexavatar_morphs(
+    images: list[tuple[str, bytes]],
+    subject: str = "mirage_5v",
+    avatar_code_name: str = "avatar_code_darkbg_back3_steps560.pt",
+) -> dict[str, bytes]:
+    import numpy as np
+    import torch
+    from PIL import Image
+    from dreifus.camera import PoseType
+    from dreifus.matrix import Intrinsics, Pose
+    from dreifus.vector import Vec3
+    from gaussian_splatting.arguments import PipelineParams2
+    from gaussian_splatting.gaussian_renderer import render_distwar
+    from gaussian_splatting.scene.cameras import pose_to_rendercam
+
+    from flexavatar.config.dataset_config import SampleMetadata
+    from flexavatar.data_adapter.example_data import create_example_batch
+    from flexavatar.data_adapter.in_the_wild_data_adapter import InTheWildDataAdapter
+    from flexavatar.model.flexavatar_preprocessor import FlexAvatarPreprocessor
+    from flexavatar.model_manager.flexavatar_model_manager import FlexAvatarModelManager
+
+    t0 = time.time()
+    _setup_runtime_links()
+    flex_root = Path("/opt/flexavatar")
+    os.chdir(flex_root)
+
+    input_dir = flex_root / "data" / "inputs" / "itw" / subject
+    if input_dir.exists():
+        shutil.rmtree(input_dir)
+    input_dir.mkdir(parents=True, exist_ok=True)
+    for fname, raw in images:
+        (input_dir / fname).write_bytes(raw)
+
+    work_cache = Path("/cache") / "work" / subject
+    proc_dst = flex_root / "data" / "pixel3dmm_processing" / "processing" / "itw" / subject
+    track_dst = flex_root / "data" / "pixel3dmm_processing" / "tracking" / "itw" / subject
+    if proc_dst.exists():
+        shutil.rmtree(proc_dst)
+    if track_dst.exists():
+        shutil.rmtree(track_dst)
+    shutil.copytree(work_cache / "processing", proc_dst)
+    shutil.copytree(work_cache / "tracking", track_dst)
+
+    device = torch.device("cuda")
+    model_manager = FlexAvatarModelManager("FLEX-1")
+    dataset_config = model_manager.load_dataset_config()
+    data_adapter = InTheWildDataAdapter(subject, expression_code_config=dataset_config.expression_code_config)
+    batch = create_example_batch(data_adapter, subject, n_frames=-1).to(device)
+    batch = FlexAvatarPreprocessor(dataset_config).process(batch)
+
+    model = model_manager.load_checkpoint(900)
+    model.to(device)
+    model.eval()
+
+    avatar_code_path = work_cache / avatar_code_name
+    if not avatar_code_path.exists():
+        raise FileNotFoundError(f"Cached avatar_code not found: {avatar_code_path}")
+    avatar_code = torch.load(avatar_code_path, map_location=device)
+    print(f"[morphs] Loaded {avatar_code_path}", flush=True)
+
+    # ニュートラル表情コード（正面 image_0）
+    neutral_np = data_adapter.load_expression_code(SampleMetadata(None, None, 0, None)).astype(np.float32)
+
+    def make_jaw_6d_add(base_6d: np.ndarray, rad_x: float) -> np.ndarray:
+        # PyTorch3D 公式の 6D 回転 (row-major R[:2, :]) で正確に X 軸下顎開き回転を合成
+        from pytorch3d.transforms import matrix_to_rotation_6d, rotation_6d_to_matrix
+
+        R_base = rotation_6d_to_matrix(torch.tensor(base_6d, dtype=torch.float32)[None])[0]
+        c, s = float(np.cos(rad_x)), float(np.sin(rad_x))
+        Rx = torch.tensor([[1.0, 0.0, 0.0], [0.0, c, -s], [0.0, s, c]], dtype=torch.float32)
+        R_new = R_base @ Rx
+        return matrix_to_rotation_6d(R_new[None])[0].numpy().astype(np.float32)
+
+    # NeRSemble 240 の実測表情（同梱済み）からも自然な笑顔・驚き・すぼめベクトルを参照可能
+    def make_ex(mod_fn) -> np.ndarray:
+        v = neutral_np.copy()
+        mod_fn(v)
+        return v
+
+    # 8種のコア表情ターゲットを定義（FLAME exp[0:100], eyelids[112:114], jaw[120:126]）
+    def mod_jaw_open(v: np.ndarray) -> None:
+        v[120:126] = make_jaw_6d_add(v[120:126], 0.36)
+        v[1] += 0.7
+
+    def mod_mouth_funnel(v: np.ndarray) -> None:
+        v[120:126] = make_jaw_6d_add(v[120:126], 0.18)
+        v[2] += 2.2
+        v[0] -= 0.5
+
+    def mod_mouth_pucker(v: np.ndarray) -> None:
+        v[2] += 2.6
+        v[0] -= 1.0
+
+    def mod_smile(v: np.ndarray) -> None:
+        v[0] += 2.6
+        v[3] += 1.0
+        v[1] -= 0.4
+
+    def mod_blink_l(v: np.ndarray) -> None:
+        v[112] = max(float(v[112]), 0.0) + 1.65
+
+    def mod_blink_r(v: np.ndarray) -> None:
+        v[113] = max(float(v[113]), 0.0) + 1.65
+
+    def mod_eye_wide(v: np.ndarray) -> None:
+        v[112] = float(v[112]) - 0.35
+        v[113] = float(v[113]) - 0.35
+        v[1] += 1.8
+
+    def mod_brow_up(v: np.ndarray) -> None:
+        v[1] += 1.6
+        v[4] += 1.4
+
+    specs = {
+        "jawOpen": make_ex(mod_jaw_open),
+        "mouthFunnel": make_ex(mod_mouth_funnel),
+        "mouthPucker": make_ex(mod_mouth_pucker),
+        "smile": make_ex(mod_smile),
+        "eyeBlinkLeft": make_ex(mod_blink_l),
+        "eyeBlinkRight": make_ex(mod_blink_r),
+        "eyeWide": make_ex(mod_eye_wide),
+        "browInnerUp": make_ex(mod_brow_up),
+    }
+
+    C0 = 0.28209479177387814
+
+    def decode_gm(ex_np: np.ndarray):
+        ex_t = torch.tensor(ex_np, device=device, dtype=torch.float32)[None, None]
+        out = model.create_gaussian_models(
+            batch.input_images,
+            batch.features,
+            batch.input_cam2worlds,
+            batch.input_intrinsics,
+            expression_codes=ex_t,
+            dataset_ids=batch.dataset_ids,
+            cached_internal_representations=avatar_code,
+        )
+        return out.gaussian_models[0][0]
+
+    def extract_arrays(gm) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        xyz = gm.get_xyz.detach().cpu().numpy().astype(np.float32)
+        dc = gm._features_dc.detach().cpu().numpy().reshape(-1, 3).astype(np.float32)
+        rgb = np.clip(dc * C0 + 0.5, 0.0, 1.0)
+        op = gm.get_opacity.detach().cpu().numpy().reshape(-1).astype(np.float32)
+        return xyz, rgb, op
+
+    with torch.no_grad():
+        gm_base = decode_gm(neutral_np)
+        base_xyz, base_rgb, base_op = extract_arrays(gm_base)
+        print(f"[morphs] Base decoded: splats={len(base_xyz)}", flush=True)
+
+        resolution = 512
+        intr = Intrinsics(1500.0, 1500.0, 256.0, 256.0)
+        bg = torch.tensor([0.04, 0.045, 0.06], device=device, dtype=torch.float32)
+        pose = Pose(pose_type=PoseType.CAM_2_WORLD)
+        pose.set_translation(Vec3(0.0, 0.0, 0.95))
+        pose.look_at(Vec3(0.0, 0.0, -0.05), up=Vec3(0.0, 1.0, 0.0))
+        cam = pose_to_rendercam(pose, intr, resolution, resolution)
+
+        npz_dict: dict[str, np.ndarray] = {}
+        preview_imgs: dict[str, np.ndarray] = {}
+        for name, ex_np in specs.items():
+            gm_t = decode_gm(ex_np)
+            t_xyz, t_rgb, t_op = extract_arrays(gm_t)
+            d_xyz = (t_xyz - base_xyz).astype(np.float16)
+            d_rgb = (t_rgb - base_rgb).astype(np.float16)
+            d_op = (t_op - base_op).astype(np.float16)
+            npz_dict[f"{name}_dxyz"] = d_xyz
+            npz_dict[f"{name}_drgb"] = d_rgb
+            npz_dict[f"{name}_dop"] = d_op
+            max_mm = float(np.linalg.norm(t_xyz - base_xyz, axis=1).max() * 1000.0)
+            print(f"[morphs] Target {name}: max_disp={max_mm:.2f} mm, max_drgb={float(np.abs(t_rgb - base_rgb).max()):.3f}", flush=True)
+            if name in ("jawOpen", "smile", "eyeBlinkLeft", "eyeWide"):
+                ren = render_distwar(cam, gm_t, PipelineParams2(), bg)
+                preview_imgs[name] = (ren["render"].clamp(0, 1).permute(1, 2, 0).detach().cpu().numpy() * 255).astype(np.uint8)
+
+        # 2x2 表情目視チェック PNG (jawOpen / smile / wink / surprised)
+        tiles = [preview_imgs[k] for k in ("jawOpen", "smile", "eyeBlinkLeft", "eyeWide")]
+        grid = np.concatenate(
+            [np.concatenate([tiles[0], tiles[1]], axis=1), np.concatenate([tiles[2], tiles[3]], axis=1)],
+            axis=0,
+        )
+        grid_path = Path("/tmp/morphs_preview.png")
+        Image.fromarray(grid).save(grid_path)
+
+        npz_path = Path("/tmp/mirage_flexavatar_morphs_raw.npz")
+        np.savez_compressed(npz_path, **npz_dict)
+
+    print(f"[morphs] Exported 8 FLAME morphs in {time.time() - t0:.1f}s ({npz_path.stat().st_size / 1024 / 1024:.2f} MB)", flush=True)
+    return {
+        "mirage_flexavatar_morphs_raw.npz": npz_path.read_bytes(),
+        "morphs_preview.png": grid_path.read_bytes(),
+    }
+
+
 @app.local_entrypoint()
 def main(
     input_dir: str = "character/flexavatar_input",
@@ -649,12 +850,30 @@ def main(
     force_refit: bool = False,
     white_bg_inversion: bool = False,
     back_views_dir: str = "",
+    export_morphs_only: bool = False,
+    avatar_code_name: str = "avatar_code_darkbg_back3_steps560.pt",
 ) -> None:
     in_path = Path(input_dir)
     img_paths = sorted(p for p in in_path.iterdir() if p.suffix.lower() in (".jpg", ".jpeg", ".png"))
     if not img_paths:
         raise FileNotFoundError(f"No input images found in {in_path}")
     print(f"[local] Found {len(img_paths)} input images: {[p.name for p in img_paths]}")
+
+    if export_morphs_only:
+        print(f"[local] Exporting 8 FLAME expression morphs from cached {avatar_code_name} on Modal L40S...")
+        payload = [(p.name, p.read_bytes()) for p in img_paths]
+        outputs = export_flexavatar_morphs.remote(
+            images=payload,
+            subject=subject,
+            avatar_code_name=avatar_code_name,
+        )
+        out_path = Path(out_dir)
+        out_path.mkdir(parents=True, exist_ok=True)
+        for fname, raw in outputs.items():
+            dst = out_path / fname
+            dst.write_bytes(raw)
+            print(f"[local] Saved {dst} ({len(raw) / 1024 / 1024:.2f} MB)")
+        return
 
     back_payload: list[tuple[int, bytes]] | None = None
     if back_views_dir:

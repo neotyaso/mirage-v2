@@ -1,7 +1,42 @@
 {
+  "version": 2,
   "totalSplats": 53692,
-  "affectedCount": 0,
-  "entryCount": 0,
+  "affectedCount": 33560,
+  "hairCount": 10737,
+  "entryCount": 73088,
   "binUrl": "/models/mirage/mirage_3dgs_head_morphs.bin",
-  "targets": {}
+  "targets": {
+    "browInnerUp": {
+      "offset": 0,
+      "count": 8
+    },
+    "eyeBlinkLeft": {
+      "offset": 8,
+      "count": 3557
+    },
+    "eyeBlinkRight": {
+      "offset": 3565,
+      "count": 3608
+    },
+    "eyeWide": {
+      "offset": 7173,
+      "count": 7176
+    },
+    "jawOpen": {
+      "offset": 14349,
+      "count": 21622
+    },
+    "mouthFunnel": {
+      "offset": 35971,
+      "count": 13424
+    },
+    "mouthPucker": {
+      "offset": 49395,
+      "count": 6456
+    },
+    "smile": {
+      "offset": 55851,
+      "count": 17237
+    }
+  }
 }

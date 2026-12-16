@@ -19,18 +19,29 @@ export interface Hybrid3dgsHeadController {
 }
 
 interface MorphManifest {
+  version?: number;
   totalSplats: number;
   affectedCount: number;
+  hairCount?: number;
   entryCount: number;
   binUrl: string;
   targets: Record<string, { offset: number; count: number }>;
 }
 
 interface MorphRuntime {
+  version: number;
   affectedCount: number;
   affectedIndices: Uint32Array;
-  entryIndices: Uint32Array;
-  entryDeltas: Float32Array;
+  // 髪揺れ物理（v2）
+  hairCount: number;
+  hairSlots: Uint32Array;
+  hairWeights: Float32Array;
+  hairRadXz: Float32Array;
+  // 表情モーフ差分（v2 は dxyz + drgb + dop の3属性対応）
+  entrySlots: Uint32Array;
+  entryDxyz: Float32Array;
+  entryDrgb: Float32Array | null;
+  entryDop: Float32Array | null;
   targets: Record<string, { offset: number; count: number }>;
   // ベーススプラット属性（GC ゼロで高速更新するためのフラット配列）
   basePos: Float32Array;
@@ -38,9 +49,9 @@ interface MorphRuntime {
   baseQuat: Float32Array;
   baseOpacity: Float32Array;
   baseColor: Float32Array;
-  // 逆引き: splatIndex -> localAffectedSlot
-  slotBySplat: Int32Array;
   workPos: Float32Array;
+  workColor: Float32Array;
+  workOpacity: Float32Array;
   lastWeights: Record<string, number>;
 }
 
@@ -106,33 +117,70 @@ function createInnerOccluderCore(): THREE.Group {
 
 async function initMorphRuntime(packed: PackedSplats): Promise<MorphRuntime | null> {
   try {
-    const metaRes = await fetch(HEAD_MORPHS_JSON_URL);
+    const metaRes = await fetch(HEAD_MORPHS_JSON_URL, { cache: "no-store" });
     if (!metaRes.ok) return null;
     const manifest = (await metaRes.json()) as MorphManifest;
-    if (packed.numSplats < manifest.totalSplats) return null;
+    if (packed.numSplats < manifest.totalSplats || manifest.affectedCount <= 0) return null;
 
-    const binRes = await fetch(manifest.binUrl);
+    const binRes = await fetch(manifest.binUrl, { cache: "no-store" });
     if (!binRes.ok) return null;
     const ab = await binRes.arrayBuffer();
 
-    const affectedBytes = manifest.affectedCount * 4;
-    const entryIdxBytes = manifest.entryCount * 4;
-    const affectedIndices = new Uint32Array(ab, 0, manifest.affectedCount);
-    const entryIndices = new Uint32Array(ab, affectedBytes, manifest.entryCount);
-    const entryDeltas = new Float32Array(ab, affectedBytes + entryIdxBytes, manifest.entryCount * 3);
-
+    const version = manifest.version ?? 1;
     const n = manifest.affectedCount;
+    const hairCount = manifest.hairCount ?? 0;
+    const entryCount = manifest.entryCount;
+
+    let cursor = 0;
+    const affectedIndices = new Uint32Array(ab, cursor, n);
+    cursor += n * 4;
+
+    let hairSlots: Uint32Array;
+    let hairWeights: Float32Array;
+    let hairRadXz: Float32Array;
+    let entrySlots: Uint32Array;
+    let entryDxyz: Float32Array;
+    let entryDrgb: Float32Array | null = null;
+    let entryDop: Float32Array | null = null;
+
+    if (version >= 2) {
+      hairSlots = new Uint32Array(ab, cursor, hairCount);
+      cursor += hairCount * 4;
+      hairWeights = new Float32Array(ab, cursor, hairCount);
+      cursor += hairCount * 4;
+      hairRadXz = new Float32Array(ab, cursor, hairCount * 2);
+      cursor += hairCount * 2 * 4;
+      entrySlots = new Uint32Array(ab, cursor, entryCount);
+      cursor += entryCount * 4;
+      entryDxyz = new Float32Array(ab, cursor, entryCount * 3);
+      cursor += entryCount * 3 * 4;
+      entryDrgb = new Float32Array(ab, cursor, entryCount * 3);
+      cursor += entryCount * 3 * 4;
+      entryDop = new Float32Array(ab, cursor, entryCount);
+    } else {
+      hairSlots = new Uint32Array(0);
+      hairWeights = new Float32Array(0);
+      hairRadXz = new Float32Array(0);
+      const rawEntryIndices = new Uint32Array(ab, cursor, entryCount);
+      cursor += entryCount * 4;
+      entryDxyz = new Float32Array(ab, cursor, entryCount * 3);
+      const map = new Int32Array(packed.numSplats);
+      map.fill(-1);
+      for (let s = 0; s < n; s++) map[affectedIndices[s]] = s;
+      entrySlots = new Uint32Array(entryCount);
+      for (let i = 0; i < entryCount; i++) {
+        entrySlots[i] = Math.max(0, map[rawEntryIndices[i]]);
+      }
+    }
+
     const basePos = new Float32Array(n * 3);
     const baseScale = new Float32Array(n * 3);
     const baseQuat = new Float32Array(n * 4);
     const baseOpacity = new Float32Array(n);
     const baseColor = new Float32Array(n * 3);
-    const slotBySplat = new Int32Array(packed.numSplats);
-    slotBySplat.fill(-1);
 
     for (let slot = 0; slot < n; slot++) {
       const idx = affectedIndices[slot];
-      slotBySplat[idx] = slot;
       const sp = packed.getSplat(idx);
       basePos[slot * 3] = sp.center.x;
       basePos[slot * 3 + 1] = sp.center.y;
@@ -151,18 +199,26 @@ async function initMorphRuntime(packed: PackedSplats): Promise<MorphRuntime | nu
     }
 
     return {
+      version,
       affectedCount: n,
       affectedIndices,
-      entryIndices,
-      entryDeltas,
+      hairCount,
+      hairSlots,
+      hairWeights,
+      hairRadXz,
+      entrySlots,
+      entryDxyz,
+      entryDrgb,
+      entryDop,
       targets: manifest.targets,
       basePos,
       baseScale,
       baseQuat,
       baseOpacity,
       baseColor,
-      slotBySplat,
       workPos: new Float32Array(n * 3),
+      workColor: new Float32Array(n * 3),
+      workOpacity: new Float32Array(n),
       lastWeights: {},
     };
   } catch (err) {
@@ -235,6 +291,24 @@ export function createHybrid3dgsHead(params: {
   let smoothedSmile = 0;
   const blinkState = { nextAt: 2.6, startAt: -1, duration: 0.15 };
 
+  // 60fps 髪揺れスプリング物理状態（mixamorig:Head のワールド加速度＆Yaw回転からボブ毛先を自然に揺らす）
+  let prevTimeSec = -1;
+  let hasPrevHead = false;
+  const prevHeadPos = new THREE.Vector3();
+  const prevHeadVel = new THREE.Vector3();
+  const prevHeadQuat = new THREE.Quaternion();
+  const curHeadVel = new THREE.Vector3();
+  const worldAccel = new THREE.Vector3();
+  const localForce = new THREE.Vector3();
+  const invHostQuat = new THREE.Quaternion();
+  const deltaQuat = new THREE.Quaternion();
+  const hairDisp = new THREE.Vector3();
+  const hairVel = new THREE.Vector3();
+  let spinLag = 0;
+  let spinLagVel = 0;
+  let spinFlare = 0;
+  let lastHairHash = 0;
+
   const applyVisibility = () => {
     const show3dgs = enabled && ready;
     headHost.visible = show3dgs;
@@ -253,11 +327,90 @@ export function createHybrid3dgsHead(params: {
     headHost.scale.setScalar(scaleFactor * adjScaleMul);
   };
 
-  const applyExpressions = (expr?: HybridExpressionInput) => {
+  const updateHairPhysics = (t: number) => {
+    if (!headBone || !headHost.visible) return;
+    const dt = prevTimeSec < 0 ? 1 / 60 : Math.min(0.05, Math.max(0.004, t - prevTimeSec));
+    prevTimeSec = t;
+
+    if (!hasPrevHead) {
+      prevHeadPos.copy(headHost.position);
+      prevHeadQuat.copy(headHost.quaternion);
+      prevHeadVel.set(0, 0, 0);
+      hasPrevHead = true;
+      return;
+    }
+
+    // ワールド線形速度・加速度（テレポート等の異常スパイクはクランプ）
+    curHeadVel.copy(headHost.position).sub(prevHeadPos).divideScalar(dt);
+    const speed = curHeadVel.length();
+    if (speed > 4.5) {
+      // ポーズ切替等による瞬間ワープ時はリセット
+      prevHeadPos.copy(headHost.position);
+      prevHeadQuat.copy(headHost.quaternion);
+      prevHeadVel.set(0, 0, 0);
+      return;
+    }
+    worldAccel.copy(curHeadVel).sub(prevHeadVel).divideScalar(dt);
+    const accLen = worldAccel.length();
+    if (accLen > 24.0) worldAccel.multiplyScalar(24.0 / accLen);
+
+    // ワールド Yaw 回転速度（ダンスのターン・首振りを検出）
+    invHostQuat.copy(prevHeadQuat).invert();
+    deltaQuat.copy(invHostQuat).multiply(headHost.quaternion);
+    if (deltaQuat.w < 0) {
+      deltaQuat.x = -deltaQuat.x;
+      deltaQuat.y = -deltaQuat.y;
+      deltaQuat.z = -deltaQuat.z;
+      deltaQuat.w = -deltaQuat.w;
+    }
+    const yawRate = Math.max(-10, Math.min(10, (2 * deltaQuat.y) / dt));
+
+    prevHeadPos.copy(headHost.position);
+    prevHeadVel.copy(curHeadVel);
+    prevHeadQuat.copy(headHost.quaternion);
+
+    // 慣性反力（加速の逆方向＋速度ドラッグ）を headHost ローカル座標へ変換
+    invHostQuat.copy(headHost.quaternion).invert();
+    localForce
+      .copy(worldAccel)
+      .multiplyScalar(-0.005)
+      .addScaledVector(curHeadVel, -0.024)
+      .applyQuaternion(invHostQuat);
+
+    // 待機時でも生きている感じの微風・呼吸ゆらぎ（約 1.6mm）
+    localForce.x += Math.sin(t * 1.85) * 0.0015 + Math.sin(t * 3.1) * 0.0006;
+    localForce.z += Math.cos(t * 1.45) * 0.0012;
+    localForce.y += Math.sin(t * 2.4) * 0.0007;
+
+    // 3軸スプリングダンパー積分（ボブ髪らしい軽やかなコシと収束）
+    const k = 74.0;
+    const damp = 8.8;
+    hairVel.x += (localForce.x * k - hairDisp.x * k - hairVel.x * damp) * dt;
+    hairVel.y += (localForce.y * k - hairDisp.y * k - hairVel.y * damp) * dt;
+    hairVel.z += (localForce.z * k - hairDisp.z * k - hairVel.z * damp) * dt;
+    hairDisp.addScaledVector(hairVel, dt);
+    // 毛先最大変位を ±3.2cm に制限して破綻防止
+    const dispLen = hairDisp.length();
+    if (dispLen > 0.032) hairDisp.multiplyScalar(0.032 / dispLen);
+
+    // ターン時の接線方向なびき（spinLag）＋遠心ふわっと広がり（spinFlare）
+    const targetLag = Math.max(-0.028, Math.min(0.028, -yawRate * 0.0052));
+    spinLagVel += ((targetLag - spinLag) * 68.0 - spinLagVel * 8.4) * dt;
+    spinLag = Math.max(-0.03, Math.min(0.03, spinLag + spinLagVel * dt));
+
+    const targetFlare = Math.min(0.015, Math.abs(yawRate) * 0.002 + speed * 0.0042);
+    spinFlare += (targetFlare - spinFlare) * Math.min(1, dt * 8.0);
+  };
+
+  const applyExpressionsAndHair = (expr?: HybridExpressionInput) => {
     const packed = splatObj?.packedSplats;
     if (!packed || !morphRt || !headHost.visible) return;
 
     const t = performance.now() / 1000;
+    if (morphRt.hairCount > 0) {
+      updateHairPhysics(t);
+    }
+
     const weights: Record<string, number> = {};
 
     // 1. 自然な自動まばたき
@@ -275,8 +428,9 @@ export function createHybrid3dgsHead(params: {
         blinkW = p < 0.38 ? p / 0.38 : (1 - p) / 0.62;
       }
     }
-    weights.eyeBlinkLeft = clamp01(blinkW);
-    weights.eyeBlinkRight = clamp01(blinkW);
+    const blinkScale = morphRt.version >= 2 ? 0.55 : 1.0;
+    weights.eyeBlinkLeft = clamp01(blinkW * blinkScale);
+    weights.eyeBlinkRight = clamp01(blinkW * blinkScale);
 
     // 2. 音声リップシンク（Gemini 4 Live 実声 or talk_demo）
     const preset = expr?.preset ?? "neutral";
@@ -289,19 +443,20 @@ export function createHybrid3dgsHead(params: {
     if (smoothedAudio > 0.025) {
       const waveA = 0.5 + 0.5 * Math.sin(t * 11.4);
       const waveB = 0.5 + 0.5 * Math.cos(t * 7.6);
-      weights.jawOpen = clamp01(smoothedAudio * (0.45 + 0.3 * waveA));
-      weights.mouthFunnel = clamp01(smoothedAudio * 0.25 * waveB);
-      weights.mouthPucker = clamp01(smoothedAudio * 0.16 * (1 - waveA));
+      weights.jawOpen = clamp01(smoothedAudio * (0.38 + 0.28 * waveA));
+      weights.mouthFunnel = 0;
+      weights.mouthPucker = clamp01(smoothedAudio * 0.18 * (1 - waveA));
       weights.mouthUpperUpLeft = clamp01(smoothedAudio * 0.16);
       weights.mouthUpperUpRight = clamp01(smoothedAudio * 0.16);
       weights.mouthLowerDownLeft = clamp01(smoothedAudio * 0.24 * waveA);
       weights.mouthLowerDownRight = clamp01(smoothedAudio * 0.24 * waveA);
-      weights.browInnerUp = clamp01(smoothedAudio * 0.2);
+      weights.browInnerUp = clamp01(smoothedAudio * 0.22);
     }
 
     // 3. 笑顔・驚きミラーリング + 自然な微微笑
-    const targetSmile = Math.max(0.06 + 0.03 * Math.sin(t * 0.7), clamp01((expr?.smile ?? 0) * 0.8));
+    const targetSmile = Math.max(0.06 + 0.03 * Math.sin(t * 0.7), clamp01((expr?.smile ?? 0) * 0.85));
     smoothedSmile += (targetSmile - smoothedSmile) * 0.18;
+    weights.smile = smoothedSmile;
     weights.mouthSmileLeft = smoothedSmile;
     weights.mouthSmileRight = smoothedSmile;
     if (smoothedSmile > 0.2) {
@@ -311,31 +466,36 @@ export function createHybrid3dgsHead(params: {
 
     const surp = clamp01(expr?.surprised ?? 0);
     if (surp > 0.18) {
+      weights.eyeWide = surp * 0.7;
       weights.eyeWideLeft = surp * 0.6;
       weights.eyeWideRight = surp * 0.6;
-      weights.browInnerUp = Math.max(weights.browInnerUp ?? 0, surp * 0.6);
+      weights.browInnerUp = Math.max(weights.browInnerUp ?? 0, surp * 0.65);
     }
 
     // 4. 手動プリセット上書き
     if (preset === "smile") {
+      weights.smile = 0.9;
       weights.mouthSmileLeft = 0.78;
       weights.mouthSmileRight = 0.78;
       weights.cheekSquintLeft = 0.52;
       weights.cheekSquintRight = 0.52;
     } else if (preset === "wink") {
-      weights.eyeBlinkLeft = 0.96;
+      weights.eyeBlinkLeft = 0.98;
       weights.eyeBlinkRight = 0.0;
+      weights.smile = 0.62;
       weights.mouthSmileLeft = 0.58;
       weights.mouthSmileRight = 0.3;
       weights.cheekSquintLeft = 0.44;
     } else if (preset === "surprised") {
+      // eyeWide 単体に自然な目見開き＋上品な口元開きが含まれるため jawOpen を多重加算しない
+      weights.eyeWide = 0.95;
       weights.eyeWideLeft = 0.78;
       weights.eyeWideRight = 0.78;
       weights.browInnerUp = 0.75;
-      weights.jawOpen = Math.max(weights.jawOpen ?? 0, 0.4);
+      weights.smile = 0.0;
     }
 
-    // 変化が無ければスキップ（省CPU）
+    // 表情・髪揺れのどちらにも変化が無ければスキップ（省CPU）
     let changed = false;
     for (const name of Object.keys(morphRt.targets)) {
       const next = weights[name] ?? 0;
@@ -345,12 +505,44 @@ export function createHybrid3dgsHead(params: {
         break;
       }
     }
+    const hairHash =
+      morphRt.hairCount > 0
+        ? Math.round((hairDisp.x + hairDisp.y * 1.3 + hairDisp.z * 1.7 + spinLag * 2.1 + spinFlare * 2.7) * 5000)
+        : 0;
+    if (hairHash !== lastHairHash) {
+      lastHairHash = hairHash;
+      changed = true;
+    }
     if (!changed) return;
 
-    // ベース座標をコピーして有意なモーフ差分を加算
-    const { workPos, basePos, slotBySplat, entryIndices, entryDeltas, targets } = morphRt;
-    workPos.set(basePos);
+    // ベース属性をコピー
+    const {
+      affectedCount,
+      affectedIndices,
+      basePos,
+      baseScale,
+      baseQuat,
+      baseOpacity,
+      baseColor,
+      workPos,
+      workColor,
+      workOpacity,
+      entrySlots,
+      entryDxyz,
+      entryDrgb,
+      entryDop,
+      targets,
+      hairCount,
+      hairSlots,
+      hairWeights,
+      hairRadXz,
+    } = morphRt;
 
+    workPos.set(basePos);
+    workColor.set(baseColor);
+    workOpacity.set(baseOpacity);
+
+    // A. FLAME 表情モーフ差分を加算（位置＋色＋不透明度）
     for (const name of Object.keys(targets)) {
       const w = weights[name] ?? 0;
       morphRt.lastWeights[name] = w;
@@ -358,26 +550,63 @@ export function createHybrid3dgsHead(params: {
       const { offset, count } = targets[name];
       const end = offset + count;
       for (let i = offset; i < end; i++) {
-        const slot = slotBySplat[entryIndices[i]];
-        if (slot < 0) continue;
+        const slot = entrySlots[i];
         const p3 = slot * 3;
         const d3 = i * 3;
-        workPos[p3] += entryDeltas[d3] * w;
-        workPos[p3 + 1] += entryDeltas[d3 + 1] * w;
-        workPos[p3 + 2] += entryDeltas[d3 + 2] * w;
+        workPos[p3] += entryDxyz[d3] * w;
+        workPos[p3 + 1] += entryDxyz[d3 + 1] * w;
+        workPos[p3 + 2] += entryDxyz[d3 + 2] * w;
+        if (entryDrgb) {
+          workColor[p3] += entryDrgb[d3] * w;
+          workColor[p3 + 1] += entryDrgb[d3 + 1] * w;
+          workColor[p3 + 2] += entryDrgb[d3 + 2] * w;
+        }
+        if (entryDop) {
+          workOpacity[slot] += entryDop[i] * w;
+        }
       }
     }
 
-    // 稼働スプラットのみ PackedSplats へ書き戻し
-    const { affectedCount, affectedIndices, baseScale, baseQuat, baseOpacity, baseColor } = morphRt;
+    // B. 60fps スプリング髪揺れ（慣性揺れ＋ターン接線遅れ＋遠心広がり）を加算
+    if (hairCount > 0) {
+      const hx = hairDisp.x;
+      const hy = hairDisp.y;
+      const hz = hairDisp.z;
+      const lag = spinLag;
+      const flare = spinFlare;
+      for (let h = 0; h < hairCount; h++) {
+        const w = hairWeights[h];
+        const slot = hairSlots[h];
+        const p3 = slot * 3;
+        const rx = hairRadXz[h * 2];
+        const rz = hairRadXz[h * 2 + 1];
+        // 接線方向 (-rz, +rx) にターン遅れ、放射方向 (+rx, +rz) に遠心広がり
+        workPos[p3] += (hx - rz * lag + rx * flare) * w;
+        workPos[p3 + 1] += (hy + flare * 0.25) * w;
+        workPos[p3 + 2] += (hz + rx * lag + rz * flare) * w;
+      }
+    }
+
+    // C. 稼働スプラットのみ PackedSplats へ一括書き戻し
     for (let slot = 0; slot < affectedCount; slot++) {
       const p3 = slot * 3;
       const q4 = slot * 4;
       tmpCenter.set(workPos[p3], workPos[p3 + 1], workPos[p3 + 2]);
       tmpScale.set(baseScale[p3], baseScale[p3 + 1], baseScale[p3 + 2]);
       tmpSplatQuat.set(baseQuat[q4], baseQuat[q4 + 1], baseQuat[q4 + 2], baseQuat[q4 + 3]);
-      tmpColor.setRGB(baseColor[p3], baseColor[p3 + 1], baseColor[p3 + 2]);
-      packed.setSplat(affectedIndices[slot], tmpCenter, tmpScale, tmpSplatQuat, baseOpacity[slot], tmpColor);
+      tmpColor.setRGB(
+        clamp01(workColor[p3]),
+        clamp01(workColor[p3 + 1]),
+        clamp01(workColor[p3 + 2]),
+      );
+      packed.setSplat(
+        affectedIndices[slot],
+        tmpCenter,
+        tmpScale,
+        tmpSplatQuat,
+        clamp01(workOpacity[slot]),
+        tmpColor,
+      );
     }
     packed.needsUpdate = true;
   };
@@ -410,7 +639,7 @@ export function createHybrid3dgsHead(params: {
             }
             if (disposed) return;
             console.info(
-              `[hybrid3dgsHead] Ready! splats=${splat.numSplats}, morphs=${morphRt ? Object.keys(morphRt.targets).length : 0}, oldHeadMeshes=${oldHeadMeshes.length}, scale=${scaleFactor.toFixed(3)}`,
+              `[hybrid3dgsHead] Ready! splats=${splat.numSplats}, morphs=${morphRt ? Object.keys(morphRt.targets).length : 0}, hairPhysics=${morphRt ? morphRt.hairCount : 0}, oldHeadMeshes=${oldHeadMeshes.length}, scale=${scaleFactor.toFixed(3)}`,
             );
             onStatusChange?.("ready");
           },
@@ -431,7 +660,7 @@ export function createHybrid3dgsHead(params: {
   return {
     update: (expr?: HybridExpressionInput) => {
       syncTransform();
-      applyExpressions(expr);
+      applyExpressionsAndHair(expr);
     },
     setEnabled: (next: boolean) => {
       enabled = next;

@@ -240,10 +240,16 @@ export function ModelViewerStage() {
       }
       frozen = false;
       const next =
-        actions.get(mode) ??
-        actions.get(mode.toLowerCase()) ??
-        actions.get("Idle") ??
-        null;
+        mode === "Dance"
+          ? (actions.get("House_Dancing") ??
+            actions.get("Twist_Dance") ??
+            actions.get("Robot_Hip_Hop_Dance") ??
+            actions.get("Idle") ??
+            null)
+          : (actions.get(mode) ??
+            actions.get(mode.toLowerCase()) ??
+            actions.get("Idle") ??
+            null);
       if (!next) return;
       if (activeAction && activeAction !== next) {
         activeAction.fadeOut(0.25);

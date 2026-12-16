@@ -24,6 +24,7 @@ from character.build_hybrid_head_ply import C0, PROPS, logit, read_ply, sigmoid,
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--flex", type=Path, default=Path("character/flexavatar_preview_360/mirage_flexavatar_neutral.ply"))
+    parser.add_argument("--morphs-npz", type=Path, default=Path("character/flexavatar_preview_360/mirage_flexavatar_morphs_raw.npz"))
     parser.add_argument("--exavatar", type=Path, default=Path("character/exavatar_preview/mirage_exavatar_neutral.ply"))
     parser.add_argument("--out", type=Path, default=Path("studio/public/models/mirage/mirage_3dgs_head.ply"))
     parser.add_argument("--pivot-x", type=float, default=-0.002)
@@ -92,19 +93,139 @@ def main() -> None:
         f"[flex_head] Saved {args.out} ({args.out.stat().st_size / 1024 / 1024:.2f} MB)"
     )
 
-    # 4. モーフマニフェストを現総点数に同期（旧 LAM インデックス誤適用を防止）
+    # 4. 髪揺れ物理ウェイト（根元 0.0 -> ボブ毛先 1.0）＋ FLAME 表情モーフ (dxyz / drgb / dop) を v2 バイナリへ統合書き出し
+    ex_offset = len(ex_back)
+    kept_flex_indices = np.nonzero(keep)[0]
+
+    # 4a. 髪揺れ物理ウェイト算出（顔・目・唇・耳・ピアス・首は 100% 固定）
+    # head ローカル座標: 顎 y ≈ 0.04, 耳 y ≈ 0.08, 目 y ≈ 0.12, 頭頂 y ≈ 0.22, 中心 z ≈ -0.015
+    h_xyz = head[:, 0:3]
+    h_rgb = np.clip(head[:, 6:9] * C0 + 0.5, 0.0, 1.0)
+    h_op = sigmoid(head[:, 9])
+    # 肌・唇・首（暖色＆明るい）と顔中央コア・耳ピアス領域は絶対固定
+    is_skin_or_lip = (h_rgb[:, 0] > h_rgb[:, 2] + 0.032) & (h_rgb[:, 0] > 0.16)
+    in_face_box = (
+        (np.abs(h_xyz[:, 0]) < 0.068)
+        & (h_xyz[:, 1] > -0.025)
+        & (h_xyz[:, 1] < 0.165)
+        & (h_xyz[:, 2] > -0.030)
+    )
+    in_ear_box = (
+        (np.abs(h_xyz[:, 0]) < 0.088)
+        & (h_xyz[:, 1] > 0.035)
+        & (h_xyz[:, 1] < 0.125)
+        & (h_xyz[:, 2] > -0.045)
+        & (h_xyz[:, 2] < 0.020)
+        & (is_skin_or_lip | (h_rgb.mean(axis=1) > 0.24))
+    )
+    in_neck_collar = (h_xyz[:, 1] < 0.032) & (np.hypot(h_xyz[:, 0], h_xyz[:, 2] + 0.012) < 0.056)
+    is_hair_candidate = (~is_skin_or_lip) & (~in_face_box) & (~in_ear_box) & (~in_neck_collar) & (h_op >= 0.04)
+
+    # 頭頂 (y=0.19) で 0.0、ボブ下端 (y=0.01) で 1.0 となる滑らかな二次カーブ（根元の隙間ゼロ）
+    root_y, tip_y = 0.185, 0.012
+    vertical_t = np.clip((root_y - h_xyz[:, 1]) / (root_y - tip_y), 0.0, 1.0)
+    # 頭蓋中心からの半径が外側の毛束ほど大きく揺れる
+    dx_c = h_xyz[:, 0]
+    dz_c = h_xyz[:, 2] + 0.015
+    rad_xz = np.hypot(dx_c, dz_c)
+    radial_t = np.clip((rad_xz - 0.048) / 0.042, 0.0, 1.0)
+    hair_w_all = np.where(is_hair_candidate, (vertical_t ** 1.65) * (0.35 + 0.65 * radial_t), 0.0).astype(np.float32)
+
+    # 有意に揺れる髪スプラットのみ抽出 (w >= 0.07)
+    hair_out_indices = np.nonzero(hair_w_all >= 0.07)[0].astype(np.uint32)
+    hair_weights_sel = hair_w_all[hair_out_indices]
+    # ターン時の遠心広がり＆接線遅れ用の単位水平ベクトル (rx, rz)
+    rx = dx_c[hair_out_indices] / (rad_xz[hair_out_indices] + 1e-6)
+    rz = dz_c[hair_out_indices] / (rad_xz[hair_out_indices] + 1e-6)
+    hair_rad_xz_sel = np.stack([rx, rz], axis=1).astype(np.float32)
+
+    # 4b. FLAME 表情モーフ (.npz が存在する場合に統合)
+    meta_targets: dict[str, dict[str, int]] = {}
+    target_entries_raw: list[tuple[str, np.ndarray, np.ndarray, np.ndarray, np.ndarray]] = []
+    affected_set: set[int] = set(hair_out_indices.tolist())
+
+    if args.morphs_npz.exists():
+        npz = np.load(args.morphs_npz)
+        total_delta_scale = flex_scale * args.final_scale
+        target_names = sorted({k[: -len("_dxyz")] for k in npz.files if k.endswith("_dxyz")})
+        # 表情差分は顔〜首エリア (z > -0.048 かつ y < 0.185) に限定して後頭部髪の微小揺らぎを防止
+        in_expr_zone = (h_xyz[ex_offset:, 2] > -0.048) & (h_xyz[ex_offset:, 1] < 0.185)
+        # 目・眉系モーフは上顔面 (y >= 0.095) に限定し、口・唇・歯への干渉・黒ずみを完全防止
+        upper_face_w = np.clip((h_xyz[ex_offset:, 1] - 0.095) / 0.020, 0.0, 1.0).astype(np.float32)
+
+        for name in target_names:
+            dxyz = npz[f"{name}_dxyz"].astype(np.float32)[kept_flex_indices] * total_delta_scale
+            drgb = npz[f"{name}_drgb"].astype(np.float32)[kept_flex_indices]
+            dop = npz[f"{name}_dop"].astype(np.float32)[kept_flex_indices]
+            if name in ("browInnerUp", "eyeBlinkLeft", "eyeBlinkRight"):
+                dxyz = dxyz * upper_face_w[:, None]
+                drgb = drgb * upper_face_w[:, None]
+                dop = dop * upper_face_w
+
+            pos_mag = np.linalg.norm(dxyz, axis=1)
+            rgb_mag = np.abs(drgb).max(axis=1)
+            op_mag = np.abs(dop)
+            active = in_expr_zone & ((pos_mag >= 0.0014) | (rgb_mag >= 0.075) | (op_mag >= 0.085))
+
+            out_idx = (ex_offset + np.nonzero(active)[0]).astype(np.uint32)
+            target_entries_raw.append((name, out_idx, dxyz[active], drgb[active], dop[active]))
+            affected_set.update(out_idx.tolist())
+
+    affected_sorted = np.array(sorted(affected_set), dtype=np.uint32)
+    out_to_slot = np.full(len(head), -1, dtype=np.int32)
+    out_to_slot[affected_sorted] = np.arange(len(affected_sorted), dtype=np.int32)
+
+    hair_slots = out_to_slot[hair_out_indices].astype(np.uint32)
+
+    slot_chunks: list[np.ndarray] = []
+    dxyz_chunks: list[np.ndarray] = []
+    drgb_chunks: list[np.ndarray] = []
+    dop_chunks: list[np.ndarray] = []
+    cursor = 0
+    for name, out_idx, dxyz_a, drgb_a, dop_a in target_entries_raw:
+        slots = out_to_slot[out_idx].astype(np.uint32)
+        meta_targets[name] = {"offset": cursor, "count": int(len(slots))}
+        slot_chunks.append(slots)
+        dxyz_chunks.append(dxyz_a.astype(np.float32))
+        drgb_chunks.append(drgb_a.astype(np.float32))
+        dop_chunks.append(dop_a.astype(np.float32))
+        cursor += int(len(slots))
+
+    all_slots = np.concatenate(slot_chunks) if slot_chunks else np.zeros(0, dtype=np.uint32)
+    all_dxyz = np.concatenate(dxyz_chunks, axis=0) if dxyz_chunks else np.zeros((0, 3), dtype=np.float32)
+    all_drgb = np.concatenate(drgb_chunks, axis=0) if drgb_chunks else np.zeros((0, 3), dtype=np.float32)
+    all_dop = np.concatenate(dop_chunks) if dop_chunks else np.zeros(0, dtype=np.float32)
+
     bin_path = args.out.with_name(f"{args.out.stem}_morphs.bin")
     json_path = args.out.with_name(f"{args.out.stem}_morphs.json")
-    bin_path.write_bytes(b"")
+    # v2 バイナリ構造:
+    # [affected_indices u32] [hair_slots u32] [hair_weights f32] [hair_rad_xz f32x2]
+    # [entry_slots u32] [entry_dxyz f32x3] [entry_drgb f32x3] [entry_dop f32]
+    with bin_path.open("wb") as bf:
+        bf.write(affected_sorted.tobytes())
+        bf.write(hair_slots.tobytes())
+        bf.write(hair_weights_sel.tobytes())
+        bf.write(hair_rad_xz_sel.tobytes())
+        bf.write(all_slots.tobytes())
+        bf.write(all_dxyz.tobytes())
+        bf.write(all_drgb.tobytes())
+        bf.write(all_dop.tobytes())
+
     manifest = {
+        "version": 2,
         "totalSplats": int(len(head)),
-        "affectedCount": 0,
-        "entryCount": 0,
+        "affectedCount": int(len(affected_sorted)),
+        "hairCount": int(len(hair_slots)),
+        "entryCount": int(len(all_slots)),
         "binUrl": f"/models/mirage/{bin_path.name}",
-        "targets": {},
+        "targets": meta_targets,
     }
     json_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
-    print(f"[flex_head] Synced morph manifest ({json_path})")
+    print(
+        f"[flex_head] Exported v2 runtime: affected={len(affected_sorted)}, "
+        f"hair_physics={len(hair_slots)} splats, morphs={len(meta_targets)} ({len(all_slots)} entries), "
+        f"bin={bin_path.stat().st_size / 1024:.1f} KB"
+    )
 
 
 if __name__ == "__main__":

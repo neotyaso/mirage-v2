@@ -91,6 +91,11 @@ MIRAGE の現行構成（Next.js 16 + Three.js `0.185.0` + `mirage_final.glb` + 
 - **環境・重みキャッシュ知見**:
   - Modal Volume `mirage-flexavatar-cache` に `FLEX-1/ckpt-900k.pt`（696 MB）・Pixel3DMM（`SimonGiebenhain/Pixel3dmm` / `alexnasa/pixel3dmm`）・MODNet（`DavG25/modnet-pretrained-models`）・`mirage_5v` トラッキング＆`avatar_code_darkbg_back3_steps560.pt` を永久キャッシュ（Google Drive 制限を HuggingFace 直リンクで完全回避）。FLAME は `mirage-exavatar-cache` の `FLAME2020/generic_model.pkl` を再利用。
   - Modal Python 3.11 での C/CUDA 拡張ビルドは `clang -> gcc` / `clang++ -> g++` リンクおよび `scipy.integrate.simps = simpson` の `.pth` 互換フックで解決。
-- **次ステップ**:
-  1. キャッシュ済み `avatar_code_darkbg_back3_steps560.pt` の FLAME 表情デコーダから 16 種リアルタイム表情モーフ（口パク・まばたき・笑顔・ウィンク・驚き）を書き出し。
-  2. `mixamorig:Head` のワールド加速度・回転速度に連動する **60fps スプリング物理（毛先重みグラデーション）** でダンス中のボブ髪揺れを実装。
+- **v2 リアルタイム 60fps 髪揺れ物理 ＋ FLAME 8表情エンジン（2026-12-16 完了・実機検証済）**:
+  - **FLAME 8表情モーフ（`dxyz + drgb + dop`）**: `character/flexavatar_modal.py --export-morphs-only` でキャッシュ済み `avatar_code_darkbg_back3_steps560.pt` から `jawOpen` / `mouthFunnel` / `mouthPucker` / `smile` / `eyeBlinkLeft` / `eyeBlinkRight` / `eyeWide` / `browInnerUp` を 104.8s で書き出し。`jaw[120:126]` は PyTorch3D 公式の row-major 6D 回転（`rotation_6d_to_matrix` / `matrix_to_rotation_6d`）が必須（column-major だと顎が逆にすぼむ）。
+  - **v2 統合バイナリ（`mirage_3dgs_head_morphs.{json,bin}`, 2.52 MB）**: `character/build_flexavatar_head_ply.py` でボブ髪揺れ対象 `10,737` スプラット（根元 `0.0` → 毛先 `1.0` の二次カーブ・顔/耳/ピアス/首は 100% 固定）と 8表情モーフ（`73,088` エントリ・稼働 `33,560` スロット）を統合。
+  - **60fps 物理＆表情ランタイム（`studio/src/dance/hybrid3dgsHead.ts`）**: `mixamorig:Head` のワールド加速度・速度ドラッグ・Yaw 回転速度から 3軸スプリングダンパー（最大 ±3.2cm）＋ターン接線遅れ＋遠心広がりを毎フレーム算出し、FLAME 表情差分と単一 GC ゼロループで `PackedSplats` へ一括反映。`/model` の「ダンス」ボタンは `House_Dancing` 再生へ修正済み。
+  - **再発防止（口元の歯黒ずみ・多重加算防止）**:
+    - FLAME PCA の `v[1]` 成分は「目見開き＋眉上げ＋口開き（口内暗色 `drgb`）」を連動して動かすため、`eyeWide`＋`browInnerUp`＋`jawOpen` を同時に加算すると口元の負の `drgb` が3重引き算されて歯が真っ黒に潰れる。
+    - 対策として `browInnerUp`・`eyeBlinkLeft`・`eyeBlinkRight` に上顔面マスク（`y = 0.095〜0.115` フェード）を適用し、`surprised` は `eyeWide` 主体＋上顔面 `browInnerUp`（`jawOpen` 重ねなし）に分離して完全に解消。
+    - 補足計測: 現行 `browInnerUp`（`v[1], v[4]`）単体の眉リフト量は最大 `+0.51 mm` と控えめなため、大きな眉アクション（眉上げ・困り眉・怒り眉）を追加する場合は専用 FLAME 眉次元または上顔面プロシージャル/実測表情エクスポートで拡張可能。
