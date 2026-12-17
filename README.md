@@ -1,145 +1,136 @@
-# mirage-v2 — AI DJ / 3Dパフォーマー
+# MIRAGE
 
-3D キャラクターが音楽に合わせて踊る **AI DJ ステージ**。LLM が公演の流れを考える設計だが、現在はダンス主体で MC は休止中。
-Text-to-Motion のデモではなく、**判断（LLM）・音楽（MusicTransport）・身体（モーションエンジン）を別の時計で動かす** ことを核にしている。
+MIRAGE は、音声で会話し、カメラ映像を理解し、音楽に合わせて踊る 3D キャラクターの Web ステージです。現在の中心は Next.js 上のダンスステージで、LLM が毎フレームの動きを作るのではなく、音声・会話・ステージ操作と、リアルタイムの身体アニメーションを組み合わせます。
 
-`/` は **Gemini Live と話せる会話ページ**、`/dance` は **ダンスステージ**（`/dance.html` は rewrite）。いまは別ページに分けている。
+> README は実装を基準にしています。`docs/` は設計・過去の判断、`wiki/` は実装知見やキャラクター記憶を含む開発用 Wiki です。Wiki に記録された実機検証は外部サービス・特定環境での結果であり、すべての環境での性能保証ではありません。
 
-> 2026-11-08 にレセプション本線を退役し、AI DJ 本線へ切り替えた（[docs/decisions.md](docs/decisions.md) D-023）。
-> 当時の受付要件は [docs/legacy/reception-requirements.md](docs/legacy/reception-requirements.md) にアーカイブしている。
+## 現在の機能
 
-## 何が動くか
+- Three.js ステージで VRM キャラクターを表示し、内蔵ダンスクリップ、歩行、音楽再生を統合。`/` と `/dance` は同じ `DanceStage` です。
+- Gemini Live による音声対話（既定モデル `gemini-4-live`、既定ボイス `ja-jp-podcaster-2`）。マイク・音声応答・ツール呼び出しを利用します。
+- カメラのフレームを Live セッションへ送信する視覚入力と、MediaPipe による顔検出・視線／表情のローカル処理。
+- 音楽の BPM・拍位相に合わせたステージ動作。標準ダンスは内蔵クリップを使用し、外部生成モーションは設定時に利用できます。
+- MIRAGE の長期記憶（Wiki Markdown）と PostgreSQL のセッション／メッセージ／記憶／ダンス履歴。
+- `/head` の LAM 頭部ビューア、`/model` のモデル比較・表情確認ビューア。
 
-- 自作キャラクター（`studio/public/models/mirage/mirage.glb`、骨格は Mixamo 互換）＋モーションキャプチャのダンス、歩行（Three.js）
-- ステージ下部の入力欄に英語の指示（`a person waving` など）を書くと、FloodDiffusion がその動きを生成して1回再生する
-- Pixabay の無料楽曲「Dance Electro 120 bpm - Full」（120 BPM、LiteSaturation）
-- BPM 同期、停止フェード、発話ダッキング、拍位相
-- 手動ビートグリッド（120 BPM / 先頭ダウンビート 0.987s / 60小節）と、小節頭のセクション切替（intro / drop / break / build / outro）
-- `playTrack` / `stopMusic` / `dance` の nextBar 量子化
-- Gemini Live の会話ページ（`/`）。マイク入力・S2S・字幕なし
-- ダンスステージの DJ 人格 MC は未接続。LLM のツール定義（`dance` / `stop_music` / `play_track` / `walk` / `talk` / `gesture`）は残している
-- 4 style（hype / cool / cute / chill）を Mixamo のダンスクリップへマップし、BPM に `timeScale` を合わせる
-- MIRAGE ヘッダー、モード／曲／BPM／セクション/style の readout、STOP MUSIC / PLAY MUSIC、SOUND ON / OFF、モバイル対応
-- 開始前の黒背景・白文字オーバーレイ（PLEASE TURN UP THE VOLUME.）
-- テキストから生成したモーション（Modal の PartLock-CMU）を **GENERATE** ボタンで再生。22関節を Mixamo のボーンへリターゲットし、次の小節でダンスへ戻す
+## ページ
 
-**公演の1巡**: ダンス → 音楽停止 → 歩行 → 曲を頭から再開 → ダンス。
+| URL | 内容 |
+| --- | --- |
+| `/` | メインステージ（`DanceStage`） |
+| `/dance` | メインステージ（`DanceStage`）。`/dance.html` もここへ rewrite |
+| `/head` | LAM 3DGS 頭部ステージ |
+| `/model` | モデル比較・調整ビューア |
+| `/studio` | 管理画面トップ（現状、一部表示にモックデータを使用） |
+| `/studio/sessions` | DB のセッション・記憶・履歴 |
+| `/studio/vision` | Vision 管理画面 |
+| `/studio/settings` | 設定画面 |
+
+`TalkStage` コンポーネントはありますが、現在の `/` には割り当てられていません。
+
+## 性能・モデルについて
+
+コード上のモデル指定は用途ごとに異なります。主な指定は Gemini Live の `gemini-4-live`、Vision コメント API の `gemini-3.5-flash`、記憶コンパイラの既定 `meta/muse-ember-1.1:free`（失敗時の既定フォールバック `gemini-3.5-flash-lite`）です。これらの名前だけでは実際の応答品質・遅延・利用可能性は判断できません。アカウント、API 側のモデル提供状況、ネットワーク、プロンプト、タスクで変わります。
+
+このリポジトリには、モデル間の統一ベンチマークや比較結果はありません。Wiki の音声・ダンス処理にある数値は特定構成での実測メモであり、LLM の総合性能指標ではありません。実利用時は対象タスクで応答品質、初回音声までの時間、切断・失敗率、API 使用量を記録して比較してください。
+
+## 技術・構成
+
+- アプリ: Next.js 16、React 19、TypeScript
+- 3D・描画: Three.js、`@pixiv/three-vrm`、`@sparkjsdev/spark`
+- 音声・AI: `@google/genai`、Gemini Live
+- 視覚: MediaPipe Tasks Vision
+- DB: PostgreSQL、Drizzle ORM
+- ダンス学習／モーション処理: `motion/` の Python パイプライン、Modal ワーカー連携
+
+```text
+studio/       Next.js アプリ、ページ、API、3D・音声・DB 実装
+motion/       ダンス学習、リターゲット、ワーカー
+character/    アバター生成・処理の実験と成果物
+wiki/         開発 Wiki と MIRAGE の記憶 Markdown
+ docs/        要件、設計、判断、ロードマップ、旧資料
+scripts/      開発起動、ヘルスチェック、自己テスト
+```
+
+`character/` や `motion/` にある生成・学習スクリプトすべてが Web アプリの実行時に必要なわけではありません。メインステージで使うモデル等は `studio/public/` に配置されています。
 
 ## 起動
 
+必要なもの: Node.js、pnpm。ルートの統合起動では Python 3.12、`uv`、Chromium も必要です。
+
 ```bash
-pnpm install                 # ルート: テスト用
-cd studio && pnpm install    # アプリ本体
-cp .env.example .env         # GEMINI_API_KEY を書く
-cd ..
-pnpm dev
-# 会話:    http://localhost:3000/
-# ダンス:  http://localhost:3000/dance
-# Studio:  http://localhost:3000/studio
+pnpm install
+pnpm --dir studio install
 ```
 
-初回だけ、本文取得（crawl4ai）用の Chromium を入れる。無いと `pnpm dev` の :11235 が起動に失敗する。
+アプリだけ起動する場合:
+
+```bash
+pnpm dev:app
+# http://localhost:3000
+```
+
+統合起動は Next.js に加えて検索 API と crawl4ai を起動します。初回は Chromium を用意してください。
 
 ```bash
 uv run --python 3.12 --with crawl4ai playwright install chromium
+pnpm dev
 ```
 
+`pnpm dev` は Next.js (`:3000`)、DDGS 検索 (`:4479`)、crawl4ai (`:11235`) を起動します。Ollama (`:11434`) は任意です。アプリだけ起動する `pnpm dev:app` では補助サービスは起動しません。
 
-`/dance.html` は `/dance` に rewrite される。
+### 環境変数
 
-会話ページを使うには `GEMINI_API_KEY` が必要。ダンスステージはキーなしでも動く。`studio/.env.local` に `NEXT_PUBLIC_MOTION_URL` を置くと、GENERATE とチャットが Modal の FloodDiffusion を呼ぶ。未設定だと生成は失敗する（ダンスとMixamoクリップは動く）。
+環境変数ファイルのサンプルはリポジトリにありません。必要なものを `studio/.env.local` に設定してください。
 
-## アーキテクチャ
-
-```
-Director (Gemini Live)
-   │  ShowAction / Cue（1〜2小節ごと）
-   ├──────────────┬──────────────┐
-   ▼              ▼              ▼
-MusicTransport   Body          MC Voice
-曲/停止/拍       Locomotion    発話/ダッキング
-                 Dance
-                 Gesture
-                 Face
-   └──────────────┴──────────────┘
-                  ▼
-             3D Character
-```
-
-### 3つの時計
-
-| 時計 | 周期 | 担当 |
+| 変数 | 用途 | 備考 |
 | --- | --- | --- |
-| 思考 | 1〜2小節 | LLM。何を話すか、いつ止めるか、次にどの曲か |
-| 身体 | 60fps | モーション。関節、重心、ブレンド、歩行 |
-| 音楽 | 拍・小節 | MusicTransport。BPM、拍位相、セクション |
+| `GEMINI_API_KEY` | Gemini Live、Vision API | Gemini 機能に必要 |
+| `DATABASE_URL` | PostgreSQL 接続 | 既定値 `postgresql://apple@localhost:5432/mirage` |
+| `OPENROUTER_API_KEY` | 記憶コンパイラ | Gemini フォールバックも利用 |
+| `MIRAGE_MEMORY_MODEL` | 記憶コンパイラのモデル指定 | 既定 `meta/muse-ember-1.1:free` |
+| `MIRAGE_FALLBACK_GEMINI_MODEL` | 記憶コンパイラのフォールバック | 既定 `gemini-3.5-flash-lite` |
+| `NEXT_PUBLIC_MOTION_URL` | ブラウザから接続するモーション生成サービス | 未設定なら外部生成モーションは利用不可 |
+| `TAVILY_API_KEY` | Web 検索 | 未設定時は DDGS サービスを使用 |
+| `DDGS_API_URL` | DDGS URL | 既定 `http://127.0.0.1:4479` |
+| `CRAWL4AI_URL` | crawl4ai URL | 既定 `http://127.0.0.1:11235` |
+| `FACILITY_LAT`, `FACILITY_LON`, `FACILITY_PLACE` | 天気情報の地点 | 既定値あり |
 
-LLM に毎フレームの関節を出させない。身体は前の cue を続け、判断が遅れても公演を止めない。
+API キーは公開リポジトリへコミットしないでください。`NEXT_PUBLIC_MOTION_URL` はクライアントから参照される URL なので、秘密情報を設定しないでください。
 
-### モーションの 90 / 10
+### PostgreSQL
 
-- **90%**: atom（小節ごとの短い動きの部品）＋ procedural（拍同期の bounce / sway / hip / head）。style は `cute / cool / hype / chill`、moves は `bounce / sway / stepTouch / armWave / point / spin / pose / headNod`。
-- **10%**: 生成モデルによる special。サビ・ドロップなど限定。2〜4秒先読みし、間に合わなければ atom に落とす。
-
-詳しい設計は [docs/ai-dj-architecture.md](docs/ai-dj-architecture.md)。
-
-## ディレクトリ構成
-
-```
-mirage-v2/
-├── studio/                     # Next.js アプリ本体
-│   ├── app/(stage)/            # / = 会話、/dance = ダンス
-│   ├── app/studio/             # /studio 管理ダッシュボード
-│   ├── app/api/                # Liveトークン・検索・天気・Vision
-│   ├── src/                    # talk / dance / hooks / vision / tracking / web / data
-│   └── public/                 # models / audio / motion / mediapipe
-├── motion/                     # Modal PartLock-CMU サーバー
-├── docs/                       # 要件・決定・ロードマップ・設計
-│   └── legacy/                 # レセプション時代のアーカイブ
-├── records/                    # 作業ログ・ポートフォリオ
-└── scripts/                    # dev / health / 自己テスト / crawl
-```
-
-## テスト
+DB を使う機能には PostgreSQL が必要です。`DATABASE_URL` を環境に合わせて設定し、スキーマを反映します。
 
 ```bash
-pnpm build       # Next.js build（studio/）
-pnpm test        # トラッキング＋Mixamo アセット＋音源＋ビートグリッド／セクション＋旧ダンス核の自己テスト
+pnpm --dir studio db:push
 ```
 
-Mixamo アセットのテストは `scripts/test-mixamo.mjs`（GLB の存在・アニメーション・スキン）。ビートグリッドとセクション割りは `scripts/test-sections.mjs`、旧ダンス核は `scripts/test-dance.mjs`。公演状態機械・キュー量子化の残りのテストは `DJ-9` で追加する（[docs/roadmap.md](docs/roadmap.md)）。
+`/studio/sessions` や記憶・履歴 API は DB 接続に依存します。LLM Wiki の記憶は `wiki/mirage/` の Markdown にも保存され、PostgreSQL のデータと保存先が異なります。
 
-## 展示前チェックリスト
+## テスト・ビルド
 
-1. `pnpm build` が通る。
-2. `/` で会話ページが起動し、START で Gemini Live に接続できる。
-3. `/dance` で 3D ステージが起動する。
-4. 「START SESSION」で音楽とダンスが始まる。
-5. キャラクターが床に接地し、BPM に合わせてダンスがループする。
-6. SOUND ON / OFF が効く。
-7. デスクトップと縦長画面でキャラクターが画面内に収まる。
-8. ダンスステージの MC は休止中。会話ページは字幕なしで動く。
-9. モバイル幅で UI が崩れない。
-10. 長時間動かしてメモリ・音切れ・タイマーのリークがない。
+```bash
+pnpm test
+pnpm build
+```
 
-## ドキュメント
+`pnpm test` はルートの Node 自己テスト群を実行し、`pnpm build` は Next.js アプリをビルドします。Gemini、DB、カメラ、外部モーションサービスの実接続テストを代替するものではありません。
 
-| 目的 | 読むファイル |
-| --- | --- |
-| 今何を作るか | [docs/requirements.md](docs/requirements.md) |
-| なぜそう決めたか | [docs/decisions.md](docs/decisions.md) |
-| 何を次にやるか | [docs/roadmap.md](docs/roadmap.md) |
-| AI DJ の設計 | [docs/ai-dj-architecture.md](docs/ai-dj-architecture.md) |
-| キャラクターの作り直し | [docs/character-plan.md](docs/character-plan.md) |
-| 再開メモ | [docs/NEXT.md](docs/NEXT.md) |
-| 過去の経緯 | [records/history.md](records/history.md) |
-| レセプション時代 | [docs/legacy/](docs/legacy/) |
+## Wiki と資料
 
-## 開発方針
+- [LLM Wiki 目次](wiki/index.md) — 開発知見とキャラクター記憶
+- [音声・視覚・記憶の実装メモ](wiki/dev/dialogue-vision-memory.md)
+- [ダンス学習パイプライン](wiki/dev/dance-pipeline.md)
+- [3DGS・アバター調査と実装記録](wiki/dev/3dgs-research.md)
+- [DB 設計](wiki/dev/database.md)
+- [AI DJ アーキテクチャ](docs/ai-dj-architecture.md)
+- [要件](docs/requirements.md) / [判断記録](docs/decisions.md) / [ロードマップ](docs/roadmap.md)
+- [旧レセプション資料](docs/legacy/)
 
-- LLM はディレクター。身体の 60fps ループに入れない。
-- 90% は即時・安定・安い atom＋procedural。10% だけ生成 special。
-- 失敗は「止まる」ではなく「atom に落ちる」。
-- API キーはブラウザに置かない。Studio の短命トークンを使う（D-018）。
-- 設計判断と理由は [docs/decisions.md](docs/decisions.md) に残す。
-- テストは機能実装と同時に入れる（D-006）。
+## 現状の制約
+
+- Live 音声・視覚、検索、天気、記憶コンパイル、DB、外部モーション生成は API キーや DB・補助サービスの状態に依存します。
+- `/studio` のトップはモック表示を含みます。管理画面内すべてが実データ連携済みとは限りません。
+- Wiki・設計資料には実験結果や将来案も記録されています。そこに記載された候補技術やロードマップを、現行アプリに統合済みの機能と混同しないでください。
+- 表示性能は GPU、ブラウザ、解像度、カメラ、モデル資産に依存します。README では特定端末の FPS を保証しません。
