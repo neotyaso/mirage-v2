@@ -97,7 +97,7 @@ export function ModelViewerStage() {
 
     const pmrem = new THREE.PMREMGenerator(renderer);
     scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    scene.environmentIntensity = 0.65;
+    scene.environmentIntensity = 0.36;
 
     const camera = new THREE.PerspectiveCamera(
       36,
@@ -120,22 +120,22 @@ export function ModelViewerStage() {
     controls.autoRotateSpeed = 1.6;
     controls.update();
 
-    // スタジオ3点ライティング
-    const hemi = new THREE.HemisphereLight(0xeef4ff, 0x262938, 0.85);
+    // スタジオ3点ライティング（3DGS頭部と調和する引き締まった RE:4 陰影）
+    const hemi = new THREE.HemisphereLight(0xeef4ff, 0x1a1e2a, 0.5);
     scene.add(hemi);
 
-    const keyLight = new THREE.DirectionalLight(0xfff5ec, 1.9);
+    const keyLight = new THREE.DirectionalLight(0xfff5ec, 1.75);
     keyLight.position.set(1.8, 3.0, 2.4);
     keyLight.castShadow = true;
     keyLight.shadow.mapSize.set(2048, 2048);
     keyLight.shadow.bias = -0.0004;
     scene.add(keyLight);
 
-    const fillLight = new THREE.DirectionalLight(0xc7dcff, 0.75);
+    const fillLight = new THREE.DirectionalLight(0xc7dcff, 0.55);
     fillLight.position.set(-2.2, 1.8, 1.4);
     scene.add(fillLight);
 
-    const rimLight = new THREE.DirectionalLight(0xd8e4ff, 1.1);
+    const rimLight = new THREE.DirectionalLight(0xd8e4ff, 1.25);
     rimLight.position.set(0.2, 2.4, -2.5);
     scene.add(rimLight);
 

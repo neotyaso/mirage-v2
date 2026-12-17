@@ -71,6 +71,7 @@ const OLD_HEAD_MAT_NAMES = new Set([
   "Mirage_OralCavity_Mat",
   "Mirage_UpperTeeth_Mat",
   "Mirage_OralBg_Mat",
+  "Mirage_Collar_Mat",
 ]);
 const RAW_MIRAGE_HEIGHT = 1.661;
 
@@ -95,33 +96,6 @@ function findHeadBone(root: THREE.Object3D): THREE.Object3D | null {
     }
   });
   return found;
-}
-
-function createInnerOccluderCore(): THREE.Group {
-  const core = new THREE.Group();
-  core.name = "mirage_3dgs_inner_occluder";
-  // 首元のギザギザ胴体開口縁 (geometry_0 上端) を自然に包む漆黒フレア・タートルネック襟
-  const collarMat = new THREE.MeshStandardMaterial({
-    color: 0x050508,
-    roughness: 0.9,
-    metalness: 0.02,
-  });
-  const collarProfile = [
-    new THREE.Vector2(0.088, -0.078),
-    new THREE.Vector2(0.072, -0.056),
-    new THREE.Vector2(0.058, -0.036),
-    new THREE.Vector2(0.052, -0.020),
-    new THREE.Vector2(0.049, -0.014),
-    new THREE.Vector2(0.045, -0.016),
-    new THREE.Vector2(0.043, -0.030),
-  ];
-  const collar = new THREE.Mesh(new THREE.LatheGeometry(collarProfile, 36), collarMat);
-  collar.position.set(0.0, 0.0, -0.011);
-  collar.scale.set(1.04, 1.0, 0.96);
-  collar.frustumCulled = false;
-  core.add(collar);
-
-  return core;
 }
 
 async function initMorphRuntime(packed: PackedSplats): Promise<MorphRuntime | null> {
@@ -277,9 +251,6 @@ export function createHybrid3dgsHead(params: {
   headHost.scale.setScalar(scaleFactor);
   scene.add(headHost);
 
-  const occluderCore = createInnerOccluderCore();
-  headHost.add(occluderCore);
-
   const tmpPos = new THREE.Vector3();
   const tmpQuat = new THREE.Quaternion();
   const tmpOffset = new THREE.Vector3();
@@ -288,6 +259,8 @@ export function createHybrid3dgsHead(params: {
   const tmpSplatQuat = new THREE.Quaternion();
   const tmpColor = new THREE.Color();
 
+  const BASE_HEAD_DY = -0.022;
+  const BASE_HEAD_DZ = -0.014;
   let adjDy = 0;
   let adjDz = 0;
   let adjScaleMul = 1;
@@ -331,7 +304,7 @@ export function createHybrid3dgsHead(params: {
     headBone.getWorldPosition(tmpPos);
     headBone.getWorldQuaternion(tmpQuat);
     headHost.quaternion.copy(tmpQuat).multiply(restOffsetQuat);
-    tmpOffset.set(0, adjDy, adjDz).applyQuaternion(headHost.quaternion);
+    tmpOffset.set(0, BASE_HEAD_DY + adjDy, BASE_HEAD_DZ + adjDz).applyQuaternion(headHost.quaternion);
     headHost.position.copy(tmpPos).add(tmpOffset);
     headHost.scale.setScalar(scaleFactor * adjScaleMul);
   };
@@ -702,13 +675,6 @@ export function createHybrid3dgsHead(params: {
     dispose: () => {
       disposed = true;
       for (const m of oldHeadMeshes) m.visible = true;
-      occluderCore.traverse((obj) => {
-        if (obj instanceof THREE.Mesh) {
-          obj.geometry.dispose();
-          if (obj.material instanceof THREE.Material) obj.material.dispose();
-        }
-      });
-      headHost.remove(occluderCore);
       if (splatObj) {
         headHost.remove(splatObj);
         splatObj.dispose?.();

@@ -16,7 +16,11 @@ import numpy as np
 from mathutils import Vector
 
 ROOT = "/Users/apple/mirage-v2"
-TRELLIS_GLB = f"{ROOT}/mirage_trellis2.glb"
+TRELLIS_GLB = (
+    f"{ROOT}/mirage_trellis2_4k.glb"
+    if os.path.exists(f"{ROOT}/mirage_trellis2_4k.glb")
+    else f"{ROOT}/mirage_trellis2.glb"
+)
 HY3D_HEAD_GLB = f"{ROOT}/mirage_head_hy3d.glb"
 MICHELLE_GLB = f"{ROOT}/studio/public/models/mixamo/Michelle.glb"
 OUT_BLEND_ROOT = f"{ROOT}/mirage_final.blend"
@@ -158,6 +162,76 @@ def darken_back_hair_bake(head_obj, src_img):
     for bm_mat in bake_mats:
         bpy.data.materials.remove(bm_mat)
     return baked_img
+
+
+def upgrade_body_pbr_material(body_obj):
+    """TRELLIS.2 4K ボディの質感からプラスチック光沢を除去し、Tangent-Space Normal Map を生成・接続する。"""
+    for mat in body_obj.data.materials:
+        if not mat or not mat.use_nodes:
+            continue
+        nt = mat.node_tree
+        bsdf = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
+        if bsdf is None:
+            continue
+        albedo_img = None
+        mr_img = None
+        for n in nt.nodes:
+            if n.type == "TEX_IMAGE" and n.image:
+                if n.image.colorspace_settings.name == "sRGB" and albedo_img is None:
+                    albedo_img = n.image
+                elif n.image.colorspace_settings.name == "Non-Color" and mr_img is None:
+                    mr_img = n.image
+        if mr_img is not None:
+            # Roughness (G) を物理調整: マット布地は 0.76..0.94、革は 0.42..0.62、金属バックルのみ低ラフネス維持
+            w, h = mr_img.size[:]
+            px = np.array(mr_img.pixels[:], dtype=np.float32).reshape(h, w, 4)
+            rough = px[:, :, 1]
+            metal = px[:, :, 2]
+            is_metal = metal > 0.35
+            is_matte_cloth = (~is_metal) & (rough > 0.56)
+            is_leather = (~is_metal) & (~is_matte_cloth)
+            rough_new = rough.copy()
+            rough_new[is_matte_cloth] = np.clip(0.76 + (rough[is_matte_cloth] - 0.56) * 0.40, 0.76, 0.94)
+            rough_new[is_leather] = np.clip(0.42 + rough[is_leather] * 0.30, 0.42, 0.62)
+            px[:, :, 1] = rough_new
+            mr_img.pixels.foreach_set(px.ravel())
+            mr_img.pack()
+
+        if albedo_img is not None and not bsdf.inputs["Normal"].is_linked:
+            # 4K Albedo 輝度から 2K Tangent-Space Normal Map を Sobel 合成＋微細な革・布シボを追加
+            aw, ah = albedo_img.size[:]
+            apx = np.array(albedo_img.pixels[:], dtype=np.float32).reshape(ah, aw, 4)
+            step = max(1, aw // 2048)
+            sub = apx[::step, ::step, :3]
+            lum = 0.2126 * sub[:, :, 0] + 0.7152 * sub[:, :, 1] + 0.0722 * sub[:, :, 2]
+            rng = np.random.default_rng(7)
+            grain = rng.normal(0.0, 0.010, size=lum.shape).astype(np.float32)
+            hmap = lum + grain
+            gx = np.roll(hmap, -1, axis=1) - np.roll(hmap, 1, axis=1)
+            gy = np.roll(hmap, -1, axis=0) - np.roll(hmap, 1, axis=0)
+            strength = 2.4
+            nx = -gx * strength
+            ny = -gy * strength
+            nz = np.ones_like(nx)
+            inv_len = 1.0 / np.sqrt(nx * nx + ny * ny + nz * nz + 1e-8)
+            nrgb = np.empty((hmap.shape[0], hmap.shape[1], 4), dtype=np.float32)
+            nrgb[:, :, 0] = np.clip(nx * inv_len * 0.5 + 0.5, 0.0, 1.0)
+            nrgb[:, :, 1] = np.clip(ny * inv_len * 0.5 + 0.5, 0.0, 1.0)
+            nrgb[:, :, 2] = np.clip(nz * inv_len * 0.5 + 0.5, 0.0, 1.0)
+            nrgb[:, :, 3] = 1.0
+            n_img = bpy.data.images.new(
+                "Mirage_Body_Normal", width=hmap.shape[1], height=hmap.shape[0], alpha=False
+            )
+            n_img.colorspace_settings.name = "Non-Color"
+            n_img.pixels.foreach_set(nrgb.ravel())
+            n_img.pack()
+            tex_n = nt.nodes.new("ShaderNodeTexImage")
+            tex_n.image = n_img
+            nmap = nt.nodes.new("ShaderNodeNormalMap")
+            nmap.inputs["Strength"].default_value = 0.52
+            nt.links.new(tex_n.outputs["Color"], nmap.inputs["Color"])
+            nt.links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
+            print(f"Upgraded {mat.name}: 4K roughness calibrated + {hmap.shape[1]}x{hmap.shape[0]} Normal Map linked")
 
 
 def make_clean_opaque_pbr(obj, rough=0.88, metal=0.0):
@@ -878,14 +952,14 @@ def build_mpfb_hands_and_fit_fingers(arm, body_obj, michelle_h):
     skin_mat = bpy.data.materials.new("Mirage_HandSkin_Mat")
     skin_mat.use_nodes = True
     sbsdf = skin_mat.node_tree.nodes["Principled BSDF"]
-    sbsdf.inputs["Base Color"].default_value = (0.62, 0.44, 0.38, 1.0)
-    sbsdf.inputs["Roughness"].default_value = 0.84
+    sbsdf.inputs["Base Color"].default_value = (0.36, 0.22, 0.175, 1.0)
+    sbsdf.inputs["Roughness"].default_value = 0.80
 
     glove_mat = bpy.data.materials.new("Mirage_Glove_Mat")
     glove_mat.use_nodes = True
     gbsdf = glove_mat.node_tree.nodes["Principled BSDF"]
-    gbsdf.inputs["Base Color"].default_value = (0.016, 0.016, 0.020, 1.0)
-    gbsdf.inputs["Roughness"].default_value = 0.48
+    gbsdf.inputs["Base Color"].default_value = (0.014, 0.014, 0.018, 1.0)
+    gbsdf.inputs["Roughness"].default_value = 0.44
 
     # 解剖学的な指ボーンウェイトで各指の付け根リングに沿って綺麗に指抜き色分け（ジグザグゼロ！）
     bare_finger_keys = (
@@ -911,7 +985,8 @@ def build_mpfb_hands_and_fit_fingers(arm, body_obj, michelle_h):
         p.use_smooth = True
     hands_obj.data.update()
 
-    # 4. Mixamo 骨格の左右 30 本の指ボーンを MPFB2 の実関節座標へ精密スナップ（ロールは維持）
+    # 4. Mixamo 骨格の左右 30 本の指ボーンを MPFB2 の実関節座標へ配置しつつ、
+    #    Michelle.glb 元のローカル回転軸 (方向ベクトル・roll) を厳密維持してダンス時の指ねじれを完全防止
     arm_inv = arm.matrix_world.inverted()
     bpy.ops.object.select_all(action="DESELECT")
     arm.select_set(True)
@@ -922,16 +997,23 @@ def build_mpfb_hands_and_fit_fingers(arm, body_obj, michelle_h):
     for bname, (h_w, t_w) in finger_world_joints.items():
         b = eb.get(bname)
         if b is not None:
-            b.head = arm_inv @ h_w
-            b.tail = arm_inv @ t_w
+            orig_vec = b.tail - b.head
+            orig_dir = orig_vec.normalized() if orig_vec.length > 1e-6 else Vector((1, 0, 0))
+            orig_roll = b.roll
+            new_head = arm_inv @ h_w
+            new_len = max((arm_inv @ t_w - new_head).length, 1e-3)
+            b.head = new_head
+            b.tail = new_head + orig_dir * new_len
+            b.roll = orig_roll
             snapped += 1
         # 指先 End ボーン (Thumb4/Index4/Middle4/Ring4/Pinky4) も先端へ追従
         if bname.endswith("3"):
             end_b = eb.get(bname[:-1] + "4")
-            if end_b is not None:
-                tip_dir = (t_w - h_w).normalized() * 0.015
-                end_b.head = arm_inv @ t_w
-                end_b.tail = arm_inv @ (t_w + tip_dir)
+            if end_b is not None and b is not None:
+                end_dir = (b.tail - b.head).normalized()
+                end_len = max((end_b.tail - end_b.head).length, 1e-3)
+                end_b.head = b.tail.copy()
+                end_b.tail = b.tail + end_dir * end_len
     bpy.ops.object.mode_set(mode="OBJECT")
     bpy.context.view_layer.update()
 
@@ -1005,11 +1087,44 @@ def build():
     bm = bmesh.new()
     bm.from_mesh(body_obj.data)
     bm.faces.ensure_lookup_table()
-    head_faces = [f for f in bm.faces if f.calc_center_median().z > neck_cut_z]
-    bmesh.ops.delete(bm, geom=head_faces, context="FACES")
+    # 水平平面で綺麗に二分カット（旧三角面削除による肩〜首元のギザギザジャギーを完全撲滅）
+    bmesh.ops.bisect_plane(
+        bm,
+        geom=bm.verts[:] + bm.edges[:] + bm.faces[:],
+        plane_co=(0.0, 0.0, neck_cut_z),
+        plane_no=(0.0, 0.0, 1.0),
+        clear_outer=True,
+    )
+    # xatlas が UV シームごとに分断した 4,421 破片を UV ループ保持のまま完全結合（ダンス時の背中・脇腹裂けを撲滅）
+    bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=2e-4)
+    bm.verts.ensure_lookup_table()
+    # 内部に残る微小な浮遊シェル (<200頂点) を除去してメインボディのみ残す
+    visited_v = set()
+    tiny_verts = []
+    for v in bm.verts:
+        if v.index in visited_v:
+            continue
+        stack = [v]
+        comp = []
+        while stack:
+            cur = stack.pop()
+            if cur.index in visited_v:
+                continue
+            visited_v.add(cur.index)
+            comp.append(cur)
+            for e in cur.link_edges:
+                ov = e.other_vert(cur)
+                if ov.index not in visited_v:
+                    stack.append(ov)
+        if len(comp) < 200:
+            tiny_verts.extend(comp)
+    if tiny_verts:
+        bmesh.ops.delete(bm, geom=tiny_verts, context="VERTS")
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     bm.to_mesh(body_obj.data)
     bm.free()
     body_obj.data.update()
+    upgrade_body_pbr_material(body_obj)
 
     # ============================================================
     # 2. Hunyuan3D-2 超高精細ヘッドを読み込み・軽量化・首元フィット
@@ -1363,6 +1478,7 @@ def build():
     # 再度 Bone Heat を掛け直すことで、脇腹・コルセットへの腕ウェイト漏れ（万歳時の引っ張られ）を完全ゼロにする
     for b in arm.data.bones:
         nm = b.name
+        # Bone Heat 安定化のため Neck は後段の襟ブレンドで割り当てる
         b.use_deform = not any(k in nm for k in ("Head", "Neck", "Thumb", "Index", "Middle", "Ring", "Pinky", "Toe_End"))
     for vg in list(body_obj.vertex_groups):
         body_obj.vertex_groups.remove(vg)
@@ -1371,8 +1487,47 @@ def build():
     arm.select_set(True)
     bpy.context.view_layer.objects.active = arm
     bpy.ops.object.parent_set(type="ARMATURE_AUTO")
+    # Bone Heat で漏れた未ウェイト頂点（背中の帯状パッチ原因）を最近傍ウェイト済み頂点から完全補完
+    from mathutils.kdtree import KDTree
+    weighted_vs = [v for v in body_obj.data.vertices if len(v.groups) > 0]
+    unweighted_vs = [v for v in body_obj.data.vertices if len(v.groups) == 0]
+    if unweighted_vs and weighted_vs:
+        kd = KDTree(len(weighted_vs))
+        for i, v in enumerate(weighted_vs):
+            kd.insert(v.co, i)
+        kd.balance()
+        for uv in unweighted_vs:
+            _, idx, _ = kd.find(uv.co)
+            src_v = weighted_vs[idx]
+            for g in src_v.groups:
+                body_obj.vertex_groups[g.group].add([uv.index], g.weight, "REPLACE")
     zero_t = sum(1 for v in body_obj.data.vertices if len(v.groups) == 0)
-    print(f"Final T-pose Bone Heat on Mirage_Body: groups={len(body_obj.vertex_groups)}, unweighted_verts={zero_t}")
+    print(f"Final T-pose Bone Heat on Mirage_Body: groups={len(body_obj.vertex_groups)}, fixed_unweighted={len(unweighted_vs)}, remaining={zero_t}")
+    # タートルネック襟上端 (z > 1.35) のみ Neck ボーンへ滑らかにブレンド追従させる
+    neck_vg = body_obj.vertex_groups.get("mixamorig:Neck") or body_obj.vertex_groups.new(name="mixamorig:Neck")
+    for v in body_obj.data.vertices:
+        if v.co.z > 1.35 and abs(v.co.x) < 0.08:
+            w_nk = min(0.55, (v.co.z - 1.35) / 0.075 * 0.55)
+            if w_nk > 0.02:
+                neck_vg.add([v.index], w_nk, "REPLACE")
+    # 胴体中央 (|x| < 0.135, z < 1.28) への腕ウェイト漏れを遮断し、ダンス時の脇腹・背中引っ張りをゼロ化
+    arm_vg_ids = {
+        vg.index
+        for vg in body_obj.vertex_groups
+        if any(k in vg.name for k in ("LeftArm", "LeftForeArm", "RightArm", "RightForeArm"))
+    }
+    for v in body_obj.data.vertices:
+        if abs(v.co.x) < 0.135 and v.co.z < 1.28:
+            for g in list(v.groups):
+                if g.group in arm_vg_ids:
+                    body_obj.vertex_groups[g.group].remove([v.index])
+    # ヘッドレス環境でも安全に全頂点のウェイト合計を 1.0 へ正規化
+    for v in body_obj.data.vertices:
+        gs = list(v.groups)
+        total_w = sum(g.weight for g in gs)
+        if total_w > 1e-6 and abs(total_w - 1.0) > 1e-4:
+            for g in gs:
+                body_obj.vertex_groups[g.group].add([v.index], g.weight / total_w, "REPLACE")
     # 全ボーンの use_deform を復元（Head/Neck は Mirage_Head が使う）
     for b in arm.data.bones:
         b.use_deform = True
@@ -1527,6 +1682,10 @@ def build():
     print(f"Saved: {OUT_BLEND_ROOT}")
     print(f"Saved: {OUT_GLB_ROOT} ({os.path.getsize(OUT_GLB_ROOT) / 1024 / 1024:.2f} MB)")
     print(f"Saved: {OUT_GLB_STAGE}")
+
+    if os.environ.get("MIRAGE_SKIP_PREVIEW") == "1":
+        print("MIRAGE_SKIP_PREVIEW=1 -> skipping legacy EEVEE render")
+        return
 
     # ============================================================
     # 5. 表情 5 パターン（neutral / blink / happy / aa / look）＋全身立ち姿プレビューをレンダリング

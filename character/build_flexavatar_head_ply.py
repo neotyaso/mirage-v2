@@ -85,17 +85,28 @@ def main() -> None:
     head[:, 0:3] = (head[:, 0:3] - pivot) * args.final_scale
     head[:, 10:13] = head[:, 10:13] + np.log(args.final_scale)
 
+    # 首中心の真下 (r < 6.4cm) に突き出る 3DGS 側の旧タートルネック裾スプラットのみ滑らかにフェード除去し、
+    # 4K PBR ボディ側の本物タートルネック襟へシームレスに繋げる（外側のボブ毛先 r >= 6.4cm は 100% 維持）
+    r_neck = np.hypot(head[:, 0], head[:, 2] + 0.012)
+    in_neck_skirt = r_neck < 0.064
+    neck_fade = np.clip((head[:, 1] - (-0.010)) / 0.016, 0.0, 1.0)
+    h_op_cur = sigmoid(head[:, 9])
+    h_op_new = np.where(in_neck_skirt & (head[:, 1] < 0.006), h_op_cur * neck_fade, h_op_cur)
+    head[:, 9] = logit(np.clip(h_op_new, 1e-5, 1.0 - 1e-5))
+    keep_after_neck = (~in_neck_skirt) | (head[:, 1] >= -0.010)
+    ex_offset = int(keep_after_neck[:len(ex_back)].sum())
+    kept_flex_indices = np.nonzero(keep)[0][keep_after_neck[len(ex_back):]]
+    head = head[keep_after_neck]
+
     write_ply(args.out, head)
     xyz = head[:, 0:3]
     print(
-        f"[flex_head] ex_back={len(ex_back)} + flex={len(flex_kept)} -> total={len(head)}\n"
+        f"[flex_head] ex_back={ex_offset} + flex={len(kept_flex_indices)} -> total={len(head)}\n"
         f"[flex_head] local bbox min={np.round(xyz.min(0), 4)}, max={np.round(xyz.max(0), 4)}\n"
         f"[flex_head] Saved {args.out} ({args.out.stat().st_size / 1024 / 1024:.2f} MB)"
     )
 
     # 4. 髪揺れ物理ウェイト（根元 0.0 -> ボブ毛先 1.0）＋ FLAME 表情モーフ (dxyz / drgb / dop) を v2 バイナリへ統合書き出し
-    ex_offset = len(ex_back)
-    kept_flex_indices = np.nonzero(keep)[0]
 
     # 4a. 髪揺れ物理ウェイト算出（顔・目・唇・耳・ピアス・首は 100% 固定）
     # head ローカル座標: 顎 y ≈ 0.04, 耳 y ≈ 0.08, 目 y ≈ 0.12, 頭頂 y ≈ 0.22, 中心 z ≈ -0.015

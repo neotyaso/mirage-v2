@@ -99,3 +99,12 @@ MIRAGE の現行構成（Next.js 16 + Three.js `0.185.0` + `mirage_final.glb` + 
   - **再発防止（口元の歯黒ずみ・多重加算防止）**:
     - FLAME PCA の `v[1]` 成分は「目見開き＋眉上げ＋口開き（口内暗色 `drgb`）」を連動して動かすため、`eyeWide`＋`browInnerUp`＋`jawOpen` を同時に加算すると口元の負の `drgb` が3重引き算されて歯が真っ黒に潰れる。
     - 対策として `browInnerUp`・`browFurrow`・`browSad`・`eyeBlinkLeft`・`eyeBlinkRight` に上顔面マスク（`y = 0.095〜0.115` フェード）を適用し、`surprised` は `eyeWide` 主体＋上顔面 `browInnerUp`（`jawOpen` 重ねなし）に分離して完全に解消。
+- **ボディ 3DGS 化検証と最終方針確定（2026-12-17）**:
+  - `ExAvatar` ボディ（66,925点）を `@sparkjsdev/spark` の GPU Dual-Quaternion `SplatSkinning`（20ボーン）で Mixamo 骨格駆動する実機検証を実施。技術知見として Three.js `skeleton.pose()` は親 `Character(scale=0.01)` を無視してルートが 1/100 縮小する罠があり、`mesh.matrixWorld * bindMatrixInverse * inv(boneInverses)` からの算出＋`rest=(Identity,0)` での剛体ピボット変換が必要と判明。
+  - 一方で、激しいダンス時の肘・腕の曲げ伸ばしでトポロジーのない 3DGS ボディは関節がゴムホース状に歪みやすく、**ボディは PBR メッシュ（正確な関節・5本指・リアルタイム陰影）＋頭部のみ 360° FlexAvatar 3DGS（12表情＋髪揺れ）** のハイブリッド構成を最終確定とした（3DGS ボディ実験コードはリバート済み）。今後は PBR ボディ自体のメッシュ品質・質感向上へ注力する。
+- **RE:4 級 4K フル PBR ボディ刷新・メッシュ＆指リグ完治（2026-12-17 完了・実機検証済）**:
+  - **生成モデル実機比較**: `Hunyuan3D-2.1`（L40S 8視点 768px）は Paint 内部で 4万面へ自動リメッシュされ衣装エッジ・ベルトバックルが丸く溶け、暗背景では `u2net` 切り抜きがブーツ下端に床板を誤生成。対して **`TRELLIS.2-4B` 最大解像度（`1536_cascade` / H200 / 143,347面 / 4K 4096px）** が革ボレロの皺・ダブルバックル・ブーツ造形で圧倒的優位と実証（`character/trellis2_modal.py`）。
+  - **4K PBR 質感＆法線化**: `character/build_mirage_hy3d.py` に `upgrade_body_pbr_material()` を追加し、4K Roughness のプラスチック光沢を物理校正（マット布 `0.76..0.94`・革 `0.42..0.62`・金属バックル維持）＋ 2K Tangent-Space Normal Map（Sobel＋革シボ）を生成接続。あわせて `Mirage_HandSkin_Mat` を 3DGS 顔と馴染む暖色肌（`0.36, 0.22, 0.175`）へ調整し、`ModelViewerStage.tsx` の `environmentIntensity=0.36` で陰影を引き締めた。
+  - **ダンス中の背中・脇腹裂け根治（重要知見）**: `TRELLIS.2` の `xatlas` UV 展開は UV シームごとに頂点を分断するため `Mirage_Body` が **4,421 個の独立破片** になっており、ダンス変形時に UV 切れ目が裂けていた。`bmesh.ops.remove_doubles(dist=2e-4)`（UV ループ保持）＋微小浮遊シェル除去＋`recalc_face_normals` により **`Bone Heat unweighted_verts=0`** を達成し、背中・脇腹の裂けが完全消滅。
+  - **5本指のねじれ変形根治（重要知見）**: `build_mpfb_hands_and_fit_fingers` で MPFB2 の丸まった指先へ `b.tail` を向けると `Michelle.glb` 基準から 30°〜55° ローカル軸がズレて Mixamo ダンス時に指がねじれる。全 30 指ボーンで `Michelle.glb` 元の方向ベクトル・ロール（`orig_dir`, `orig_roll`）を厳密維持したまま関節位置だけスナップすることで全 5 本指の自然な曲がりを実現。
+  - **純粋な首元一体化**: `bmesh.ops.bisect_plane` による水平首カット＋`Neck` 襟ブレンドに加え、`hybrid3dgsHead.ts` から旧円錐 `occluderCore` を完全削除し GLB 側 `Mirage_Collar_Mat` も非表示化。3DGS 頭部側の首下黒裾のみ滑らかフェード（`52,045`点）し、実機調整済みの基準オフセット **`BASE_HEAD_DY = -0.022`（`-2.2cm`）・`BASE_HEAD_DZ = -0.014`（`-1.4cm`）** を適用して `/model`・`/dance` 双方でシームレス接続を完了。

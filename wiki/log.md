@@ -18,5 +18,8 @@
 - 2026-12-16 [Feature/Verify]: PostgreSQL 17 + Drizzle ORM（正規化5テーブル・LLM Wiki デュアルライト・`/api/mirage/db`・`/studio/sessions`）を構築。さらに 3DGS 頭部を `FlexAvatar (CVPR 2026 / FLEX-1)` の8アングル 360° 暗背景ダイレクト最適化（53,692点 / 3.48 MB・継ぎ目ゼロ）へ刷新し、`@sparkjsdev/spark 2.4`（`preBlurAmount=0.22, blurAmount=0`）で PBR 5本指ボディと統合した `/model` ビューア＆`/dance` を実機検証完了。`wiki/dev/3dgs-research.md`・`wiki/dev/database.md`・`wiki/index.md` を更新。
 - 2026-12-16 [Feature/Verify]: `FlexAvatar` 360° 3DGS 頭部へ v2 統合ランタイム（60fps スプリング髪揺れ物理 `10,737` 点 ＋ FLAME 8表情 `dxyz+drgb+dop` モーフ `2.52 MB`）を実装し、`/model` の「ダンス」再生修正・上顔面マスクによる「驚き」歯黒ずみ解消を含め実機検証完了。`wiki/dev/3dgs-research.md`・`wiki/index.md` を更新。
 - 2026-12-16 [Feature/Verify]: Modal L40S で FLAME `exp[0:30]` 自動スキャンを実施し、眉上げ（`+5.41mm`）・キリッ眉（`-3.93mm`）・困り眉（`+4.84mm`）＋左右独立「片眉クイッ」を含む全12表情モーフ（`3.77 MB`）へ拡充。`/model` 顔アップ実機検証（エラー 0 件）完了。
+- 2026-12-17 [Decision/Verify]: `ExAvatar` 3DGS ボディの GPU Dual-Quaternion `SplatSkinning` 実機検証を実施した結果、ダンス時の肘・腕関節の自然な曲がり・陰影で PBR メッシュが明確に優位と判断。実験コードをリバートし、**「PBR ボディ（今後高品質化）× 360° FlexAvatar 3DGS 頭部」** 方針を最終確定（`wiki/dev/3dgs-research.md` 記録）。
+- 2026-12-17 [Feature/Verify]: PBR ボディを `TRELLIS.2-4B (1536_cascade / 14.3万面 / 4K PBR)`＋2K Normal Map 合成へ刷新。さらに `xatlas` 4,421 分断破片の UV 保持結合（`Bone Heat unweighted_verts=0`）・全30指ボーンの Michelle 基準軸統一・`occluderCore`/`Mirage_Collar_Mat` 撤去による純粋首接続（`Y=-2.2cm / Z=-1.4cm`）を実施し `/model` 全身・背面・手元・ダンス実機検証完了。`wiki/dev/3dgs-research.md`・`wiki/index.md` 更新。
 - 2026-12-16 [MirageMemory]: owner-profile.md に「사용자의 이름은 가온이입니다.」を記録
 - 2026-12-16 [MirageMemory]: ユーザー（カオン）からのiKON「LOVE SCENARIO」ダンスリクエストに対応した履歴を追加しました。
+- 2026-12-17 [MirageMemory]: カオンからのiKON「LOVE SCENARIO」のダンスリクエストに対応し、ステージの思い出とプロフィールを更新した。
