@@ -10,6 +10,8 @@ import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js"
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
 import type { FunctionCall } from "@google/genai";
 import { TOOL_DECLARATIONS, useGeminiLive } from "../hooks/useGeminiLive";
+import { useFaceDetection } from "../hooks/useFaceDetection";
+import { captureFrame } from "../vision/capture";
 import { DanceAudio } from "./audio";
 import { createStageCamera, updateStageCamera } from "./camera";
 import {
@@ -23,10 +25,12 @@ import {
 import { MICHELLE, ROBOT, clipForStyle as mixamoClipForStyle, loadMixamoRig, timeScaleForClip, type RootMotion } from "./mixamo";
 import { createMirageExpressionController, type MirageExpressionController } from "./expression";
 import { toGeneratedClip, type RetargetRest } from "./generated";
+import { VoiceSelector } from "./VoiceSelector";
+import { MemoryPanel } from "./MemoryPanel";
 
 // Mixamo から焼いた style ごとのクリップ（scripts/glb2motion.mjs）
 let lastWarmupMs = 0;
-const triggerSingleGpuWarmup = (cooldownMs = 45_000) => {
+const triggerSingleGpuWarmup = (cooldownMs = 18_000) => {
   if (Date.now() - lastWarmupMs < cooldownMs) return;
   lastWarmupMs = Date.now();
   void fetch("/api/dance/learn", {
@@ -49,6 +53,7 @@ const clipForStyle = (style: DanceStyle, mixamo: boolean): string =>
 const clipStartOffset = (_name: string): number => 0;
 import { takeRootMotion, toClip, type MotionData } from "./motion-clips";
 import { loadVrmRig, type VrmRig } from "./vrm";
+import { createHybrid3dgsHead, type Hybrid3dgsHeadController } from "./hybrid3dgsHead";
 import { DJ_SYSTEM_PROMPT, DJ_TOOLS } from "./mc";
 import {
   MARKS,
@@ -75,6 +80,7 @@ type StageApi = {
   setClip: (clip: string, bpm: number) => void;
   setMuted: (muted: boolean) => void;
   setDucked: (ducked: boolean) => void;
+  setHead3dgs: (enabled: boolean) => void;
   stopMusic: (fadeBars?: number) => void;
   playTrack: (trackId: TrackId) => void;
   walkTo: (mark: MarkId) => void;
@@ -111,6 +117,20 @@ export function DanceStage() {
   const [camFixed, setCamFixed] = useState(false);
   const camFixedRef = useRef(false);
   camFixedRef.current = camFixed;
+  const [head3dgsOn, setHead3dgsOn] = useState(true);
+  const head3dgsOnRef = useRef(true);
+  head3dgsOnRef.current = head3dgsOn;
+  const [head3dgsStatus, setHead3dgsStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
+  const [visionOn, setVisionOn] = useState(false);
+  const [visionPreviewOpen, setVisionPreviewOpen] = useState(true);
+  const [visionStatus, setVisionStatus] = useState<"off" | "loading" | "standby" | "streaming" | "local">("off");
+  const [visionPos, setVisionPos] = useState<{ x: number; y: number } | null>(null);
+  const [visionDragging, setVisionDragging] = useState(false);
+  const visionHudRef = useRef<HTMLElement>(null);
+  const visionDragRef = useRef<{ offsetX: number; offsetY: number; w: number; h: number } | null>(null);
+  const face = useFaceDetection(visionOn);
+  const faceRef = useRef(face);
+  faceRef.current = face;
   const [clipLabel, setClipLabel] = useState("IDLE");
   const [generating, setGenerating] = useState(false);
   const [motionPrompt, setMotionPrompt] = useState("");
@@ -120,6 +140,22 @@ export function DanceStage() {
   const [lastMotion, setLastMotion] = useState("");
   const [mcLine, setMcLine] = useState("");
   const [mcError, setMcError] = useState<string | null>(null);
+  const [memoryVersion, setMemoryVersion] = useState(0);
+  const [memoryCompiling, setMemoryCompiling] = useState(false);
+  const [lastMemoryNote, setLastMemoryNote] = useState<string | null>(null);
+  const [playedSongsCount, setPlayedSongsCount] = useState(0);
+  const playedSongsRef = useRef<string[]>([]);
+  const memoryCompilingRef = useRef(false);
+  const lastAutoAttemptSigRef = useRef("");
+  const geminiLogRef = useRef<Array<{ role: string; text: string }>>([]);
+  const geminiOutLevelRef = useRef(0);
+  const prevGeminiStateRef = useRef<string>("disconnected");
+  const recordPlayedSong = useCallback((song: string) => {
+    const clean = song.trim();
+    if (!clean || playedSongsRef.current.includes(clean)) return;
+    playedSongsRef.current.push(clean);
+    setPlayedSongsCount(playedSongsRef.current.length);
+  }, []);
   const [show, setShow] = useState<ShowState>({
     mode: "idle",
     trackId: "neon",
@@ -227,6 +263,7 @@ export function DanceStage() {
           const query = String(args.query ?? "").trim();
           const seconds = typeof args.seconds === "number" ? args.seconds : 60;
           if (!query) return { error: "query is required" };
+          recordPlayedSong(query);
           setLastMotion(`LEARN: ${query}`);
           setGenerating(true);
           setClipLabel("LEARNING…");
@@ -241,6 +278,40 @@ export function DanceStage() {
           setGenerating(true);
           void apiRef.current?.generateMotion(prompt, seconds).finally(() => setGenerating(false));
           return { output: "generating motion" };
+        }
+        case "recall_memory": {
+          const page = typeof args.page === "string" ? args.page.trim() : "";
+          const query = typeof args.query === "string" ? args.query.trim() : "";
+          const qs = new URLSearchParams();
+          if (page) qs.set("page", page);
+          else if (query) qs.set("query", query);
+          const res = await fetch(`/api/mirage/memory?${qs.toString()}`, { cache: "no-store" });
+          if (!res.ok) return { error: `memory lookup failed (${res.status})` };
+          const data = (await res.json()) as {
+            content?: string;
+            matches?: Array<{ id: string; content: string }>;
+            hotPrompt?: string;
+          };
+          if (data.content) return { output: data.content };
+          if (data.matches?.length) {
+            return { output: data.matches.map((m) => `[${m.id}.md]\n${m.content}`).join("\n\n") };
+          }
+          return { output: data.hotPrompt || "該当する記憶は見つかりませんでした" };
+        }
+        case "remember_memory": {
+          const fact = String(args.fact ?? "").trim();
+          const category = typeof args.category === "string" ? args.category.trim() : "owner-profile";
+          if (!fact) return { error: "fact is required" };
+          const res = await fetch("/api/mirage/memory", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action: "remember", category, fact }),
+          });
+          if (!res.ok) return { error: `memory save failed (${res.status})` };
+          const data = (await res.json()) as { summary?: string };
+          setMemoryVersion((v) => v + 1);
+          setLastMemoryNote(data.summary ?? fact);
+          return { output: `記憶しました: ${data.summary ?? fact}` };
         }
         default:
           // 天気・Web検索・ページ取得は useGeminiLive の組み込みハンドラへフォールバック
@@ -632,9 +703,6 @@ export function DanceStage() {
       return value + delta * (1 - Math.exp(-rate * dt));
     };
 
-    // ステージを開いた時点では c0 用の 1 台だけ裏でウォームアップ
-    triggerSingleGpuWarmup(60_000);
-
     // Modal のコールドスタート（約85秒）を来場者の操作前に済ませておく
     const motionUrl = process.env.NEXT_PUBLIC_MOTION_URL;
     if (motionUrl) {
@@ -668,6 +736,7 @@ export function DanceStage() {
     };
 
     // 既定は MIRAGE オリジナル (mirage_final.glb) / ?avatar=michelle / ?avatar=robot / ?avatar=vrm
+    let hybridHead: Hybrid3dgsHeadController | null = null;
     const avatar = new URLSearchParams(window.location.search).get("avatar") ?? "mixamo";
     if (avatar !== "vrm") {
       const charDef = avatar === "robot" ? ROBOT : avatar === "michelle" ? MICHELLE : undefined;
@@ -676,6 +745,18 @@ export function DanceStage() {
           if (disposed) return;
           robotRoot.add(rig.model);
           mirageExpr = createMirageExpressionController(rig.model);
+          if (!charDef) {
+            const headParam = new URLSearchParams(window.location.search).get("head3dgs");
+            const initOn = headParam !== "0" && head3dgsOnRef.current;
+            setHead3dgsOn(initOn);
+            hybridHead = createHybrid3dgsHead({
+              renderer,
+              scene,
+              model: rig.model,
+              initialEnabled: initOn,
+              onStatusChange: (s) => setHead3dgsStatus(s),
+            });
+          }
           mixer = rig.mixer;
           mixamoRetarget = rig.retarget;
           mixamoToClip = rig.toMotionClip;
@@ -757,6 +838,10 @@ export function DanceStage() {
       setClip,
       setMuted: (m) => audio.setMuted(m),
       setDucked: (d) => audio.setDucked(d),
+      setHead3dgs: (on) => {
+        head3dgsOnRef.current = on;
+        hybridHead?.setEnabled(on);
+      },
       stopMusic: (fadeBars = 1) => {
         const stop = () => {
           learnedStream = null;
@@ -974,9 +1059,9 @@ export function DanceStage() {
           const shortTitle = (data.title ?? query).slice(0, 22).toUpperCase();
           setClipLabel(numChunks > 1 ? `${shortTitle} [1/${numChunks}]` : shortTitle);
 
-          // 2. 裏ではサーバー側バッチが 10 並列で c1..numChunks-1 を一斉抽出中。
-          //    ブラウザ側は c1, c2, c3... の厳密な再生順で完了次第すぐ受け取って登録する。
-          const slotCount = Math.min(6, Math.max(0, numChunks - 1));
+          // 2. 裏ではサーバー側バッチが厳密な FIFO 順 (c1 -> c2 -> c3...) で抽出中。
+          //    ブラウザ側は最大 2 スロットで順番通りに完了を待ち受け、c4..c6 が勝手に割り込むのを防ぐ。
+          const slotCount = Math.min(2, Math.max(0, numChunks - 1));
           let nextChunk = 1;
           const runWorker = async () => {
             while (true) {
@@ -1204,7 +1289,22 @@ export function DanceStage() {
 
       robotRoot.position.set(stageX, PLATFORM_TOP + stageY, stageZ);
       robotRoot.rotation.y = baseYaw;
-      mirageExpr?.update(dt, t, mode, pulse, camera);
+      const f = faceRef.current;
+      mirageExpr?.update(
+        dt,
+        t,
+        mode,
+        pulse,
+        camera,
+        f.presentRef.current
+          ? {
+              present: true,
+              x: f.eyeCenterRef.current?.x ?? f.faceCenterRef.current?.x ?? 0.5,
+              y: f.eyeCenterRef.current?.y ?? f.faceCenterRef.current?.y ?? 0.5,
+              smile: f.expressionRef.current.smile,
+            }
+          : undefined,
+      );
 
       contactShadow.position.x = robotRoot.position.x;
       contactShadow.position.z = robotRoot.position.z;
@@ -1232,6 +1332,15 @@ export function DanceStage() {
         targetZ: stageZ,
       });
 
+      hybridHead?.update({
+        audioLevel: geminiOutLevelRef.current,
+        smile: f.presentRef.current ? f.expressionRef.current.smile : 0,
+        surprised: f.presentRef.current ? f.expressionRef.current.surprised : 0,
+        dancing: mode === "dance",
+        beatPulse: pulse,
+        danceMood: danceCue.style,
+        danceEnergy: danceCue.energy,
+      });
       composer.render();
     };
     raf = requestAnimationFrame(animate);
@@ -1240,6 +1349,8 @@ export function DanceStage() {
       disposed = true;
       cancelAnimationFrame(raf);
       window.removeEventListener("resize", resize);
+      hybridHead?.dispose();
+      hybridHead = null;
       audio.dispose();
       composer.dispose();
       pmrem.dispose();
@@ -1264,6 +1375,231 @@ export function DanceStage() {
 
   const talkConnected = gemini.state === "listening" || gemini.state === "speaking";
   const talkConnecting = gemini.state === "connecting";
+  const micOn = talkConnected && gemini.micActive;
+
+  // MediaPipe 人感ゲート付き 1FPS 映像ストリーミング（前に人がいる時だけ Gemini Live へ送信）
+  useEffect(() => {
+    if (!visionOn) {
+      setVisionStatus("off");
+      return;
+    }
+    if (!face.ready) {
+      setVisionStatus("loading");
+      return;
+    }
+    const tick = () => {
+      const video = face.videoRef.current;
+      if (!video) return;
+      const gateActive = face.detectorReadyRef.current;
+      const personPresent = gateActive ? face.presentRef.current : true;
+      if (!talkConnected) {
+        setVisionStatus(personPresent ? "local" : "standby");
+        return;
+      }
+      if (!personPresent) {
+        setVisionStatus("standby");
+        return;
+      }
+      const jpeg = captureFrame(video, 512, 0.72);
+      if (jpeg && gemini.sendVideoFrame(jpeg)) {
+        setVisionStatus("streaming");
+      }
+    };
+    const first = window.setTimeout(tick, 250);
+    const id = window.setInterval(tick, 1000);
+    return () => {
+      window.clearTimeout(first);
+      window.clearInterval(id);
+    };
+  }, [
+    visionOn,
+    face.ready,
+    face.videoRef,
+    face.detectorReadyRef,
+    face.presentRef,
+    talkConnected,
+    gemini.sendVideoFrame,
+  ]);
+
+  // カメラ小窓のドラッグ位置を localStorage から復元
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem("mirage.vision.pos");
+      if (!raw) return;
+      const parsed = JSON.parse(raw) as { x?: number; y?: number };
+      if (typeof parsed.x === "number" && typeof parsed.y === "number") {
+        setVisionPos({
+          x: Math.max(8, Math.min(window.innerWidth - 180, parsed.x)),
+          y: Math.max(8, Math.min(window.innerHeight - 60, parsed.y)),
+        });
+      }
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  const startVisionDrag = (e: React.PointerEvent<HTMLElement>) => {
+    if ((e.target as HTMLElement).closest("button")) return;
+    const el = visionHudRef.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    visionDragRef.current = {
+      offsetX: e.clientX - rect.left,
+      offsetY: e.clientY - rect.top,
+      w: rect.width,
+      h: rect.height,
+    };
+    setVisionDragging(true);
+    const onMove = (ev: PointerEvent) => {
+      const d = visionDragRef.current;
+      if (!d) return;
+      const maxX = Math.max(8, window.innerWidth - d.w - 8);
+      const maxY = Math.max(8, window.innerHeight - d.h - 8);
+      const x = Math.round(Math.max(8, Math.min(maxX, ev.clientX - d.offsetX)));
+      const y = Math.round(Math.max(8, Math.min(maxY, ev.clientY - d.offsetY)));
+      setVisionPos({ x, y });
+    };
+    const onUp = () => {
+      visionDragRef.current = null;
+      setVisionDragging(false);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      const hud = visionHudRef.current;
+      if (hud) {
+        const r = hud.getBoundingClientRect();
+        try {
+          window.localStorage.setItem(
+            "mirage.vision.pos",
+            JSON.stringify({ x: Math.round(r.left), y: Math.round(r.top) }),
+          );
+        } catch {
+          /* ignore */
+        }
+      }
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  const connectWithMemory = async () => {
+    let hotPrompt: string | undefined;
+    try {
+      const res = await fetch("/api/mirage/memory", {
+        cache: "no-store",
+        signal: AbortSignal.timeout(2000),
+      });
+      if (res.ok) {
+        const data = (await res.json()) as { hotPrompt?: string };
+        if (data.hotPrompt?.trim()) hotPrompt = data.hotPrompt;
+      }
+    } catch {
+      /* メモリ取得失敗時は通常接続へフォールバック */
+    }
+    await gemini.connect(hotPrompt);
+  };
+
+  geminiLogRef.current = gemini.log.map((entry) => ({ role: entry.role, text: entry.text }));
+  geminiOutLevelRef.current = gemini.outLevel;
+
+  const compileSessionMemory = useCallback(
+    async (opts?: { auto?: boolean }) => {
+      if (memoryCompilingRef.current) return;
+      const transcript = geminiLogRef.current;
+      const playedSongs = [...playedSongsRef.current];
+      if (transcript.length < 2 && playedSongs.length === 0) return;
+
+      const sig = `${transcript.length}:${playedSongs.length}`;
+      if (opts?.auto && lastAutoAttemptSigRef.current === sig) return;
+      if (opts?.auto) lastAutoAttemptSigRef.current = sig;
+
+      memoryCompilingRef.current = true;
+      setMemoryCompiling(true);
+      try {
+        const res = await fetch("/api/mirage/memory", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "compile_session",
+            transcript: transcript.slice(-200),
+            playedSongs,
+          }),
+          keepalive: true,
+        });
+        if (res.ok) {
+          const data = (await res.json()) as {
+            changed?: boolean;
+            summary?: string;
+            provider?: string;
+          };
+          if (data.provider === "none") {
+            setLastMemoryNote("記憶コンパイラに接続できなかったためログを保持しました");
+            return;
+          }
+          gemini.resetTranscript();
+          playedSongsRef.current = [];
+          setPlayedSongsCount(0);
+          lastAutoAttemptSigRef.current = "";
+          if (data.changed) {
+            setMemoryVersion((v) => v + 1);
+            setLastMemoryNote(data.summary || "会話から記憶を更新しました");
+          }
+        }
+      } catch {
+        /* ignore background compile errors */
+      } finally {
+        memoryCompilingRef.current = false;
+        setMemoryCompiling(false);
+      }
+    },
+    [gemini.resetTranscript],
+  );
+
+  // 会話や曲リクエストのあと 30 秒静かになったら裏で自動整理
+  useEffect(() => {
+    if (gemini.log.length < 2 && playedSongsCount === 0) return;
+    const timer = window.setTimeout(() => {
+      void compileSessionMemory({ auto: true });
+    }, 30_000);
+    return () => window.clearTimeout(timer);
+  }, [gemini.log.length, playedSongsCount, compileSessionMemory]);
+
+  // タイムアウトやエラー等で接続が切れたときも未保存の記憶を自動整理
+  useEffect(() => {
+    const prev = prevGeminiStateRef.current;
+    prevGeminiStateRef.current = gemini.state;
+    const wasActive = prev !== "disconnected" && prev !== "error";
+    const nowEnded = gemini.state === "disconnected" || gemini.state === "error";
+    if (wasActive && nowEnded) {
+      void compileSessionMemory({ auto: true });
+    }
+  }, [gemini.state, compileSessionMemory]);
+
+  // タブを閉じる・リロードする瞬間にも keepalive で未保存ログを送信
+  useEffect(() => {
+    const onPageHide = () => {
+      if (memoryCompilingRef.current) return;
+      const transcript = geminiLogRef.current;
+      const playedSongs = [...playedSongsRef.current];
+      if (transcript.length < 2 && playedSongs.length === 0) return;
+      memoryCompilingRef.current = true;
+      try {
+        void fetch("/api/mirage/memory", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "compile_session",
+            transcript: transcript.slice(-200),
+            playedSongs,
+          }),
+          keepalive: true,
+        });
+      } catch {
+        /* ignore */
+      }
+    };
+    window.addEventListener("pagehide", onPageHide);
+    return () => window.removeEventListener("pagehide", onPageHide);
+  }, []);
 
   const startSession = () => {
     if (startedRef.current) return;
@@ -1272,18 +1608,34 @@ export function DanceStage() {
     setMcError(null);
     setClipLabel("IDLE");
     setShow((s) => ({ ...s, mode: "idle", playing: false }));
-    triggerSingleGpuWarmup(45_000);
+    triggerSingleGpuWarmup();
     apiRef.current?.start();
-    void gemini.connect().catch((e) => setMcError((e as Error).message));
+    void connectWithMemory().catch((e) => setMcError((e as Error).message));
   };
 
   const toggleTalk = () => {
     setMcError(null);
-    if (talkConnected || talkConnecting) {
+    if (micOn || talkConnecting) {
       gemini.disconnect();
+      void compileSessionMemory();
     } else {
-      triggerSingleGpuWarmup(45_000);
-      void gemini.connect().catch((e) => setMcError((e as Error).message));
+      triggerSingleGpuWarmup();
+      void connectWithMemory().catch((e) => setMcError((e as Error).message));
+    }
+  };
+
+  const handleVoiceSelect = async (voiceId: string, opts?: { audition?: boolean }) => {
+    setMcError(null);
+    setMcLine("");
+    try {
+      await gemini.setVoice(voiceId, {
+        reconnect: true,
+        auditionText: opts?.audition
+          ? "（ツールは呼ばずに声だけで1〜2文で挨拶して）声を変えてみたよ。MIRAGEのステージへようこそ、この声の雰囲気どうかな？"
+          : undefined,
+      });
+    } catch (e) {
+      setMcError((e as Error).message);
     }
   };
 
@@ -1304,6 +1656,7 @@ export function DanceStage() {
     const isDanceReq = promptMode === "dance" || /^https?:\/\//i.test(text) || /踊って|ダンス/.test(text);
     if (isDanceReq) {
       const cleaned = text.replace(/(を|で)?(踊って|ダンスして)(ください|ね)?$/u, "").trim() || text;
+      recordPlayedSong(cleaned);
       await apiRef.current?.learnDance(cleaned);
     } else {
       await apiRef.current?.generateMotion(text, motionSeconds);
@@ -1345,10 +1698,56 @@ export function DanceStage() {
             className="dj-icon"
             onClick={toggleTalk}
             disabled={talkConnecting}
-            aria-label={talkConnected ? "会話を終了" : "会話を開始"}
+            aria-label={micOn ? "会話を終了" : "会話を開始"}
           >
-            {talkConnecting ? "CONNECTING…" : talkConnected ? "MIC ON" : "MIC OFF"}
+            {talkConnecting ? "CONNECTING…" : micOn ? "MIC ON" : "MIC OFF"}
           </button>
+          <VoiceSelector
+            currentVoice={gemini.voice}
+            isSpeaking={gemini.state === "speaking"}
+            isConnecting={talkConnecting}
+            onSelectVoice={handleVoiceSelect}
+          />
+          <button
+            type="button"
+            className={`dj-icon ${visionOn ? "is-vision-on" : ""}`}
+            onClick={() => setVisionOn((v) => !v)}
+            aria-pressed={visionOn}
+            aria-label={visionOn ? "カメラ視覚をオフにする" : "カメラ視覚をオンにする"}
+            title="カメラ映像を1FPSでGemini Liveへ送信（MediaPipe人感ゲート＆60fps視線追従付き）"
+          >
+            {visionOn
+              ? visionStatus === "streaming"
+                ? "VISION: LIVE"
+                : visionStatus === "standby"
+                  ? "VISION: STANDBY"
+                  : "VISION: ON"
+              : "VISION: OFF"}
+          </button>
+          <button
+            type="button"
+            className={`dj-icon ${head3dgsOn ? "is-vision-on" : ""}`}
+            onClick={() => {
+              const next = !head3dgsOn;
+              setHead3dgsOn(next);
+              apiRef.current?.setHead3dgs(next);
+            }}
+            aria-pressed={head3dgsOn}
+            title="PBR 5本指ボディ × 3DGS RE:4級ヘッドのハイブリッド表示を切り替え"
+          >
+            {head3dgsStatus === "loading"
+              ? "3DGS HEAD…"
+              : head3dgsOn
+                ? "3DGS HEAD: ON"
+                : "3DGS HEAD: OFF"}
+          </button>
+          <MemoryPanel
+            version={memoryVersion}
+            hasTranscript={gemini.log.length >= 2 || playedSongsCount > 0}
+            compiling={memoryCompiling}
+            lastSavedNote={lastMemoryNote}
+            onCompileNow={() => compileSessionMemory()}
+          />
           <button
             className="dj-icon"
             onClick={async () => {
@@ -1397,6 +1796,47 @@ export function DanceStage() {
         </p>
       )}
 
+      {visionOn && (
+        <aside
+          ref={visionHudRef}
+          className={`dj-vision-hud ${visionPreviewOpen ? "" : "is-collapsed"} ${visionDragging ? "is-dragging" : ""}`}
+          style={visionPos ? { left: visionPos.x, top: visionPos.y, bottom: "auto" } : undefined}
+          onPointerDown={startVisionDrag}
+          aria-label="カメラ視覚モニター（ドラッグで移動可能）"
+          title="ドラッグで移動できます"
+        >
+          <div className="dj-vision-bar">
+            <span className={`dj-vision-dot is-${visionStatus}`} />
+            <span className="dj-vision-label">
+              {face.error
+                ? "CAM ERROR"
+                : visionStatus === "streaming"
+                  ? "LIVE 1FPS · PERSON"
+                  : visionStatus === "local"
+                    ? "EYE TRACK · MIC OFF"
+                    : visionStatus === "standby"
+                      ? "STANDBY · NO PERSON"
+                      : "STARTING CAM…"}
+            </span>
+            <button
+              type="button"
+              className="dj-vision-mini"
+              onClick={() => setVisionPreviewOpen((v) => !v)}
+              title={visionPreviewOpen ? "小窓を折りたたむ" : "小窓を表示"}
+            >
+              {visionPreviewOpen ? "−" : "+"}
+            </button>
+          </div>
+          <video
+            ref={face.videoRef}
+            playsInline
+            muted
+            className={`dj-vision-video ${visionPreviewOpen ? "" : "is-hidden"}`}
+          />
+          {face.error && <p className="dj-vision-err">{face.error}</p>}
+        </aside>
+      )}
+
       {started && (
         <form className="dj-chat" onSubmit={sendMotion}>
           <p className="dj-chat-log">
@@ -1429,6 +1869,9 @@ export function DanceStage() {
             </button>
             <input
               value={motionPrompt}
+              onFocus={() => {
+                if (promptMode === "dance") triggerSingleGpuWarmup();
+              }}
               onChange={(event) => setMotionPrompt(event.target.value)}
               placeholder={
                 promptMode === "dance"

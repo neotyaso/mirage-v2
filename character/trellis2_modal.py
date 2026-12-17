@@ -77,6 +77,7 @@ def generate_glb(
     seed: int = 42,
     decimation_target: int = 60000,
     texture_size: int = 2048,
+    pipeline_type: str = "1536_cascade",
 ) -> bytes:
     import io
     import sys
@@ -128,7 +129,7 @@ def generate_glb(
 
     image = Image.open(io.BytesIO(image_bytes)).convert("RGBA")
     t1 = time.time()
-    mesh = pipeline.run(image, seed=seed)[0]
+    mesh = pipeline.run(image, seed=seed, pipeline_type=pipeline_type)[0]
     mesh.simplify(16777216)
     print(f"[TRELLIS.2] Inference done in {time.time() - t1:.1f}s (verts={len(mesh.vertices)}, faces={len(mesh.faces)})", flush=True)
 
@@ -187,6 +188,7 @@ def main(
     seed: int = 42,
     decimation_target: int = 60000,
     texture_size: int = 2048,
+    pipeline_type: str = "1536_cascade",
 ) -> None:
     in_path = Path(image)
     if not in_path.exists():
@@ -204,6 +206,7 @@ def main(
         seed=seed,
         decimation_target=decimation_target,
         texture_size=texture_size,
+        pipeline_type=pipeline_type,
     )
     out_path = Path(out)
     out_path.write_bytes(glb_bytes)

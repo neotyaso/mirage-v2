@@ -20,6 +20,11 @@ export const DJ_SYSTEM_PROMPT =
   "generate_motion の prompt は抽象語や日本語の直訳（dogeza 等）を避け、体の部位がどう動くかを具体的な英語の1文で書き、動作の大きさに合わせて seconds を 3〜8（既定 5）で指定します。" +
   "天気を聞かれたら get_weather を、最新のニュース・イベント・店など知らない情報を聞かれたら web_search（必要なら fetch_page）を使ってリアルタイムに調べます。" +
   "検索する前は「ちょっと調べますね」と一言添えてください。雑談や一般常識では検索しません。" +
+  "カメラ映像がリアルタイムで届いているときは、相手の服装・持ち物・手振り・表情・動きが見えたら自然に反応したり話題に触れたりします。" +
+  "映像が届いていないときや画面に映っていないことは、推測で「見える」とは言いません。" +
+  "システムプロンプト末尾に【状況・記憶】（LLM Wiki）が渡されているときは、親しい友人のように相手の呼び方や好みを自然に会話へ活かします（記憶を機械的に読み上げない）。" +
+  "相手から名前・呼び方・好きな曲・好み・「これ覚えておいて」と言われたときは、必ず remember_memory ツールを呼んで記憶へ保存し、「覚えたよ」と返します。" +
+  "過去の曲や以前の話題を詳しく聞かれたときは recall_memory ツールで記憶ページを確認します。" +
   "日本語以外では話しません。";
 
 export const DJ_TOOLS: FunctionDeclaration[] = [
@@ -126,6 +131,43 @@ export const DJ_TOOLS: FunctionDeclaration[] = [
         seconds: { type: Type.NUMBER, description: "秒数（3〜8。既定 5、短い動作は 3〜4、一連の動きや土下座・ストレッチ等は 5〜8）" },
       },
       required: ["prompt"],
+    },
+  },
+  {
+    name: "recall_memory",
+    description:
+      "MIRAGE の LLM Wiki 記憶（wiki/mirage/）から過去のエピソード・好み・曲履歴を検索・読み込みする。Hot Memory に載っていない詳細を思い出すときに使う。",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        page: {
+          type: Type.STRING,
+          description: "任意。読むページ名（owner-profile / stage-memories / persona-and-voice / memory-index）",
+        },
+        query: {
+          type: Type.STRING,
+          description: "任意。記憶ページを横断検索するキーワード",
+        },
+      },
+    },
+  },
+  {
+    name: "remember_memory",
+    description:
+      "相手の名前・呼び方・好きな曲・好み・大事な約束など、次回以降も覚えておきたい情報を MIRAGE の LLM Wiki へ即座に保存する。",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        category: {
+          type: Type.STRING,
+          description: "owner-profile（相手について）または stage-memories（一緒に踊った曲・ステージの出来事）",
+        },
+        fact: {
+          type: Type.STRING,
+          description: "覚えておくべき事実を簡潔な日本語1文で記述",
+        },
+      },
+      required: ["fact"],
     },
   },
 ];

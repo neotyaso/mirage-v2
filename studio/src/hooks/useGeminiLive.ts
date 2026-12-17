@@ -32,8 +32,16 @@ export interface GeminiMetrics {
 const IN_RATE = 16_000;
 const OUT_RATE = 24_000;
 const MODEL = "gemini-4-live";
-// 声は Zephyr 固定 (Lab側の選択肢は撤去済み)
-const VOICE = "Zephyr";
+const DEFAULT_VOICE = "ja-jp-podcaster-2";
+const VOICE_STORAGE_KEY = "mirage.voice";
+
+function buildVoiceConfig(voiceId: string) {
+  const v = voiceId.trim() || DEFAULT_VOICE;
+  if (v.startsWith("voice_") || v.startsWith("voicekey_")) {
+    return { voice: v };
+  }
+  return { prebuiltVoiceConfig: { voiceName: v } };
+}
 
 // 検索は模型に任せる。コード側でキーワード判定はしない（言い方が無限にあるため）
 export const TOOL_DECLARATIONS: FunctionDeclaration[] = [
@@ -101,6 +109,8 @@ interface UseGeminiLiveOptions {
   onToolCall?: (call: FunctionCall) => Promise<Record<string, unknown> | null | undefined>;
   /** false にするとマイクを開かない（MCの音声出力専用） */
   capture?: boolean;
+  /** 初期ボイス名またはカスタム voice_... ID（未指定時は localStorage または Zephyr） */
+  voice?: string;
 }
 
 function b64encodeBytes(bytes: Uint8Array): string {
@@ -147,7 +157,28 @@ export function useGeminiLive(options: UseGeminiLiveOptions = {}) {
   const attemptRef = useRef(0);
 
   const [state, setState] = useState<GeminiState>("disconnected");
+  const [voice, setVoiceState] = useState<string>(options.voice || DEFAULT_VOICE);
+  const voiceRef = useRef<string>(options.voice || DEFAULT_VOICE);
+  const lastContextRef = useRef<string | undefined>(undefined);
+  const [micActive, setMicActive] = useState(false);
   const [micLevel, setMicLevel] = useState(0);
+
+  useEffect(() => {
+    if (options.voice) {
+      voiceRef.current = options.voice;
+      setVoiceState(options.voice);
+      return;
+    }
+    try {
+      const saved = window.localStorage.getItem(VOICE_STORAGE_KEY)?.trim();
+      if (saved) {
+        voiceRef.current = saved;
+        setVoiceState(saved);
+      }
+    } catch {
+      /* ignore storage errors */
+    }
+  }, [options.voice]);
   const [outLevel, setOutLevel] = useState(0);
   const [via, setVia] = useState("");
   const [log, setLog] = useState<GeminiLogEntry[]>([]);
@@ -462,6 +493,7 @@ export function useGeminiLive(options: UseGeminiLiveOptions = {}) {
       }
     };
     src.connect(node);
+    setMicActive(true);
     // NOTE: node.connect(ctx.destination) はしない (ハウリング防止)
   }, []);
 
@@ -472,16 +504,20 @@ export function useGeminiLive(options: UseGeminiLiveOptions = {}) {
     capCtxRef.current = null;
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
+    setMicActive(false);
   }, []);
 
   const connect = useCallback(
-    async (context?: string) => {
+    async (context?: string, connectOpts?: { voice?: string; captureOverride?: boolean }) => {
     try {
       sessionRef.current?.close();
     } catch {
       /* ignore */
     }
     sessionRef.current = null;
+    const shouldCapture = connectOpts?.captureOverride ?? captureRef.current;
+    if (!shouldCapture) stopCapture();
+    const activeVoice = (connectOpts?.voice ?? voiceRef.current).trim() || DEFAULT_VOICE;
     if (!playCtxRef.current) playCtxRef.current = new AudioContext({ sampleRate: OUT_RATE });
     if (playCtxRef.current.state === "suspended") await playCtxRef.current.resume();
 
@@ -514,18 +550,20 @@ export function useGeminiLive(options: UseGeminiLiveOptions = {}) {
     const ai = new GoogleGenAI({ apiKey, httpOptions: { apiVersion: "v1alpha" } });
     const handleMessage = handleServerMessage;
     const customPrompt = systemPromptRef.current;
+    if (context !== undefined) lastContextRef.current = context;
+    const effectiveContext = context !== undefined ? context : lastContextRef.current;
     const systemInstruction = customPrompt
-      ? context
-        ? `${customPrompt}\n[状況: ${context}]`
+      ? effectiveContext
+        ? `${customPrompt}\n[状況・記憶]\n${effectiveContext}`
         : customPrompt
-      : systemPromptWith(context);
+      : systemPromptWith(effectiveContext);
     const declarations = toolsRef.current ?? TOOL_DECLARATIONS;
     const session = await ai.live.connect({
       model: MODEL,
       config: {
         responseModalities: [Modality.AUDIO],
         systemInstruction,
-        speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: VOICE } } },
+        speechConfig: { voiceConfig: buildVoiceConfig(activeVoice) },
         inputAudioTranscription: {},
         outputAudioTranscription: {},
         ...(declarations.length > 0 ? { tools: [{ functionDeclarations: declarations }] } : {}),
@@ -537,7 +575,7 @@ export function useGeminiLive(options: UseGeminiLiveOptions = {}) {
             const ms = performance.now() - connectStartRef.current;
             setMetrics((m) => ({ ...m, connectMs: ms }));
           }
-          if (captureRef.current) {
+          if (shouldCapture) {
             void startCapture().catch((e) => onErrorRef.current?.(e as Error));
           }
         },
@@ -567,7 +605,7 @@ export function useGeminiLive(options: UseGeminiLiveOptions = {}) {
     sessionRef.current = session;
     // prompt() が使えるのは sessionRef 代入後。onopen ではなくここで listening にする。
     if (attemptRef.current === myAttempt && stateRef.current === "connecting") setStateSafe("listening");
-  }, [setStateSafe, handleServerMessage, startCapture]);
+  }, [setStateSafe, handleServerMessage, startCapture, stopCapture]);
 
   /** 会話中の文脈追加（応答を誘発しない）。接近後の属性1枚推定用。 */
   const injectContext = useCallback((text: string) => {
@@ -578,6 +616,22 @@ export function useGeminiLive(options: UseGeminiLiveOptions = {}) {
       });
     } catch (e) {
       console.error("[Gemini] inject failed:", e);
+    }
+  }, []);
+
+  /** カメラ映像の1フレーム（JPEG Data URL または raw base64）をリアルタイム視覚入力として送信する */
+  const sendVideoFrame = useCallback((frameData: string, mimeType = "image/jpeg"): boolean => {
+    const session = sessionRef.current;
+    if (!session) return false;
+    const comma = frameData.indexOf(",");
+    const data = comma >= 0 ? frameData.slice(comma + 1) : frameData;
+    if (!data) return false;
+    try {
+      session.sendRealtimeInput({ video: { data, mimeType } });
+      return true;
+    } catch (e) {
+      console.error("[Gemini] sendVideoFrame failed:", e);
+      return false;
     }
   }, []);
 
@@ -592,6 +646,31 @@ export function useGeminiLive(options: UseGeminiLiveOptions = {}) {
       console.error("[Gemini] prompt failed:", e);
     }
   }, []);
+
+  /** ボイスを切り替えて保存し、必要なら再接続またはサンプル発話（試聴）を実行する */
+  const setVoice = useCallback(
+    async (nextVoice: string, opts?: { reconnect?: boolean; auditionText?: string }) => {
+      const cleaned = nextVoice.trim() || DEFAULT_VOICE;
+      voiceRef.current = cleaned;
+      setVoiceState(cleaned);
+      try {
+        window.localStorage.setItem(VOICE_STORAGE_KEY, cleaned);
+      } catch {
+        /* ignore storage errors */
+      }
+      stopPlayback();
+      const wasActive =
+        stateRef.current === "listening" || stateRef.current === "speaking" || stateRef.current === "connecting";
+      const hadMic = Boolean(capCtxRef.current);
+      if (opts?.auditionText) {
+        await connect(undefined, { voice: cleaned, captureOverride: wasActive ? hadMic : false });
+        prompt(opts.auditionText);
+      } else if ((opts?.reconnect ?? true) && wasActive) {
+        await connect(undefined, { voice: cleaned, captureOverride: hadMic });
+      }
+    },
+    [connect, prompt, stopPlayback],
+  );
 
   /** MC音声のミュート（音楽側とは別のバス） */
   const setMuted = useCallback((muted: boolean) => {
@@ -652,16 +731,20 @@ export function useGeminiLive(options: UseGeminiLiveOptions = {}) {
   return {
     state,
     via,
+    voice,
+    setVoice,
     connect,
     disconnect,
     commitUtterance,
     injectContext,
+    sendVideoFrame,
     prompt,
     setMuted,
     resetTranscript,
     log,
     metrics,
     isConnected: state !== "disconnected" && state !== "error" && state !== "connecting",
+    micActive,
     micLevel,
     outLevel,
   };

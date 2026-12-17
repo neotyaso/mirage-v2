@@ -59,17 +59,63 @@ type MixamoBoneRest = {
 
 type MixamoRestMap = Map<string, MixamoBoneRest>;
 
+/**
+ * 指・親指ボーンのバインドポーズが丸まっているモデル（mirage_final.glb は指 ~35°・親指 ~43° 下向き）でも、
+ * VRM/SMPL-X フラットハンド基準（qWorld = Identity で水平なパー）と厳密一致させる整列回転を算出する。
+ */
+function computeFlatHandRestWorld(vrmBone: string, node: THREE.Object3D, rawWorld: THREE.Quaternion): THREE.Quaternion {
+  const thumbMatch = /^(left|right)Thumb(Metacarpal|Proximal|Distal)$/.exec(vrmBone);
+  const fingerMatch = /^(left|right)(Index|Middle|Ring|Little)(Proximal|Intermediate|Distal)$/.exec(vrmBone);
+  if (!thumbMatch && !fingerMatch) return rawWorld;
+
+  const child = node.children[0];
+  if (!child) return rawWorld;
+
+  const p0 = node.getWorldPosition(new THREE.Vector3());
+  const p1 = child.getWorldPosition(new THREE.Vector3());
+  const uGlb = p1.sub(p0);
+  if (uGlb.lengthSq() < 1e-10) return rawWorld;
+  uGlb.normalize();
+
+  let uFlat: THREE.Vector3;
+  if (fingerMatch) {
+    // 4本指は水平面 (X, Z) の自然な開き角を保ったまま、下向き垂れ下がり (Y) だけを 0° 水平へ起こす
+    uFlat = new THREE.Vector3(uGlb.x, 0, uGlb.z);
+    if (uFlat.lengthSq() < 1e-8) return rawWorld;
+    uFlat.normalize();
+  } else {
+    // 親指は SMPL-X フラットハンドの基準単位ベクトル（左右ミラー）へ合わせる
+    const xSign = thumbMatch![1] === "left" ? 1 : -1;
+    const seg = thumbMatch![2];
+    if (seg === "Metacarpal") uFlat = new THREE.Vector3(xSign * 0.563, 0.032, 0.826).normalize();
+    else if (seg === "Proximal") uFlat = new THREE.Vector3(xSign * 0.782, -0.197, 0.591).normalize();
+    else uFlat = new THREE.Vector3(xSign * 0.820, -0.200, 0.536).normalize();
+  }
+
+  const qAlign = new THREE.Quaternion().setFromUnitVectors(uGlb, uFlat);
+  return qAlign.multiply(rawWorld).normalize();
+}
+
 /** モデルが T ポーズ（`normalizeMixamoModel` の前）の状態で、各ボーンの基準回転を記録する。 */
 function captureMixamoRest(model: THREE.Object3D, rootRotationX: number): MixamoRestMap {
   model.updateMatrixWorld(true);
   const rootFix = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), rootRotationX);
+  const alignedByNode = new Map<THREE.Object3D, THREE.Quaternion>();
+
+  for (const [vrmBone, mixamoName] of Object.entries(VRM_TO_MIXAMO)) {
+    const node = model.getObjectByName(mixamoName);
+    if (!node) continue;
+    const rawWorld = node.getWorldQuaternion(new THREE.Quaternion());
+    alignedByNode.set(node, computeFlatHandRestWorld(vrmBone, node, rawWorld));
+  }
+
   const restMap: MixamoRestMap = new Map();
   for (const [vrmBone, mixamoName] of Object.entries(VRM_TO_MIXAMO)) {
     const node = model.getObjectByName(mixamoName);
     if (!node) continue;
-    const restWorld = node.getWorldQuaternion(new THREE.Quaternion());
+    const restWorld = alignedByNode.get(node)!.clone();
     const parentRest = node.parent
-      ? node.parent.getWorldQuaternion(new THREE.Quaternion())
+      ? (alignedByNode.get(node.parent)?.clone() ?? node.parent.getWorldQuaternion(new THREE.Quaternion()))
       : new THREE.Quaternion();
     // Hips の親は再生時に rootRotationX で打ち消された向きになる
     const parentRef = vrmBone === "hips" ? rootFix.clone().multiply(parentRest) : parentRest;

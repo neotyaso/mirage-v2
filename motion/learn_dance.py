@@ -34,7 +34,7 @@ MODEL_URL = (
     "pose_landmarker_heavy/float16/latest/pose_landmarker_heavy.task"
 )
 TARGET_FPS = 30
-OVERLAP_SEC = 1.0
+OVERLAP_SEC = 0.5
 
 if str(MOTION_DIR) not in sys.path:
     sys.path.insert(0, str(MOTION_DIR))
@@ -119,16 +119,42 @@ def ensure_model() -> Path:
     return MODEL_PATH
 
 
-def build_search_query(raw: str) -> str:
+def clean_search_base(raw: str) -> str:
     q = raw.strip()
+    # 《本人映像》【MV】などの装飾タグを除去して検索ヒット率を上げる
+    q = re.sub(r"[《【\[](?:[^》】\]]*)[》】\]]", " ", q)
     # 「〜踊って欲しい」「〜のダンス」などの依頼語尾を落としてからソロ動画を優先検索する
     q = re.sub(r"(を|で)?(踊って|ダンスして)(ほしい|欲しい|ください|ね|くれ|みて)?$", "", q).strip()
     q = re.sub(r"(の)?ダンス$", "", q).strip()
-    if not q:
-        q = raw.strip()
+    q = re.sub(r"[\s　]+", " ", q).strip()
+    return q or raw.strip()
+
+
+def build_search_query(raw: str) -> str:
+    q = clean_search_base(raw)
     if not re.search(r"\bsolo\b|ソロ|1人|ひとり", q, re.IGNORECASE):
         q = f"{q} dance cover solo"
     return q
+
+
+def extract_search_entries(info: dict) -> list[dict]:
+    """yt-dlp の検索結果 JSON から有効な動画エントリのみ抽出する（0件時に ytsearch:... を誤混入させない）。"""
+    raw_entries = info.get("entries")
+    if isinstance(raw_entries, list):
+        items = raw_entries
+    elif info.get("_type") != "playlist":
+        items = [info]
+    else:
+        items = []
+    out: list[dict] = []
+    for e in items:
+        if not isinstance(e, dict):
+            continue
+        cand = str(e.get("webpage_url") or e.get("url") or e.get("id") or "")
+        if not cand or cand.startswith("ytsearch"):
+            continue
+        out.append(e)
+    return out
 
 
 def run_yt_dlp(args: list[str]) -> subprocess.CompletedProcess:
@@ -137,8 +163,6 @@ def run_yt_dlp(args: list[str]) -> subprocess.CompletedProcess:
     return subprocess.run(
         cmd
         + [
-            "--extractor-args",
-            "youtube:player_client=android,web",
             "--js-runtimes",
             "node",
             "--remote-components",
@@ -380,7 +404,7 @@ def extract_motion_local(video_path: Path, target_fps: int = TARGET_FPS) -> dict
     return to_motion_data(resampled)
 
 
-DEFAULT_HEAD_CHUNKS = [7.5, 6.0, 6.0]
+DEFAULT_HEAD_CHUNKS = [8.0, 7.5, 10.0]
 
 
 def chunk_bounds(chunk_idx: int, head_chunks: list[float], chunk_sec: float) -> tuple[float, float]:
@@ -430,6 +454,24 @@ def process_chunk(
     start_sec, target_len = chunk_bounds(chunk_idx, head_chunks, chunk_sec)
     chunk_file = PUBLIC_MOTIONS / f"{slug}_c{chunk_idx}.json"
     lock_file = PUBLIC_MOTIONS / f"{slug}_c{chunk_idx}.lock"
+    batch_lock_file = PUBLIC_MOTIONS / f"{slug}.batch.lock"
+
+    # バックグラウンドの FIFO バッチプロセスが稼働中なら、ブラウザからの個別リクエストは勝手に Modal へ投げず完了を待つ
+    if not force and not bypass_lock and chunk_idx >= 1 and not chunk_file.exists() and batch_lock_file.exists():
+        try:
+            bpid_txt = batch_lock_file.read_text(encoding="utf-8").strip()
+        except OSError:
+            bpid_txt = ""
+        if bpid_txt and bpid_txt != str(os.getpid()) and _is_pid_alive(bpid_txt):
+            wait_start = time.time()
+            while not chunk_file.exists() and (time.time() - wait_start) < 240:
+                try:
+                    cur_txt = batch_lock_file.read_text(encoding="utf-8").strip()
+                    if not cur_txt or not _is_pid_alive(cur_txt):
+                        break
+                except OSError:
+                    break
+                time.sleep(0.20)
 
     # 先行起動された別プロセスが同じチャンクを生成中なら、二重計算せず完了を待つ（Straggler 救済時は bypass_lock=True で即並走）
     if not force and not bypass_lock and not chunk_file.exists() and lock_file.exists():
@@ -471,7 +513,7 @@ def process_chunk(
             ff = subprocess.run(
                 [
                     "ffmpeg", "-y", "-ss", f"{cut_start:.2f}", "-t", f"{cut_len:.2f}",
-                    "-i", str(raw_video), "-r", "30", "-c:v", "libx264", "-preset", "veryfast", "-crf", "22", "-an", str(cut_video),
+                    "-i", str(raw_video), "-vf", "fps=20", "-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-an", str(cut_video),
                 ],
                 capture_output=True,
                 text=True,
@@ -588,7 +630,7 @@ def sync_official_audio(query: str, cover_audio: Path, out_audio: Path, target_d
 
     if re.match(r"^https?://", query.strip()):
         return ""
-    clean_q = re.sub(r"\b(dance|cover|solo|mirrored|practice|choreography|tutorial|full body)\b", "", query, flags=re.IGNORECASE).strip()
+    clean_q = re.sub(r"\b(dance|cover|solo|mirrored|practice|choreography|tutorial|full body)\b", "", clean_search_base(query), flags=re.IGNORECASE).strip()
     if not clean_q:
         return ""
     audio_q = f"{clean_q} official audio"
@@ -597,7 +639,7 @@ def sync_official_audio(query: str, cover_audio: Path, out_audio: Path, target_d
     if info_res.returncode != 0:
         return ""
     info = json.loads(info_res.stdout)
-    entries = [e for e in (info.get("entries") or [info]) if e and (e.get("webpage_url") or e.get("url") or e.get("id"))]
+    entries = extract_search_entries(info)
     if not entries:
         return ""
 
@@ -677,6 +719,10 @@ def prepare_video(
     if not force and raw_video.exists() and audio_file.exists() and meta_file.exists():
         return slug, raw_video, audio_file, json.loads(meta_file.read_text(encoding="utf-8")), False
 
+    # 新規ダウンロードが必要な時だけ、YouTube 検索・取得（約7〜10秒）の裏で 4 台の GPU を並列起動開始
+    dl_urls = get_colab_extract_urls()
+    prewarm_modal_workers(dl_urls, count=get_worker_concurrency(dl_urls))
+
     search_q = build_search_query(query)
     if re.match(r"^https?://", query.strip()):
         direct_url = query.strip()
@@ -688,12 +734,26 @@ def prepare_video(
         else:
             entries = [{"webpage_url": direct_url, "title": direct_url}]
     else:
-        log(f"searching YouTube: {search_q}")
-        info_res = run_yt_dlp(["--dump-single-json", "--flat-playlist", f"ytsearch6:{search_q}"])
-        if info_res.returncode != 0:
-            raise RuntimeError(f"yt-dlp search failed: {info_res.stderr.strip()[:300]}")
-        info = json.loads(info_res.stdout)
-        entries = [e for e in (info.get("entries") or [info]) if e and (e.get("webpage_url") or e.get("url") or e.get("id"))]
+        base_q = clean_search_base(query)
+        search_candidates: list[str] = []
+        for cand_q in [search_q, f"{base_q} 踊ってみた", f"{base_q} dance", base_q]:
+            if cand_q and cand_q not in search_candidates:
+                search_candidates.append(cand_q)
+        entries = []
+        last_search_err = ""
+        for cand_q in search_candidates:
+            log(f"searching YouTube: {cand_q}")
+            info_res = run_yt_dlp(["--dump-single-json", "--flat-playlist", f"ytsearch6:{cand_q}"])
+            if info_res.returncode != 0:
+                last_search_err = info_res.stderr.strip()[:300]
+                continue
+            info = json.loads(info_res.stdout)
+            entries = extract_search_entries(info)
+            if entries:
+                search_q = cand_q
+                break
+        if not entries and last_search_err:
+            raise RuntimeError(f"yt-dlp search failed: {last_search_err}")
         entries.sort(key=score_candidate, reverse=True)
         entries = entries[:3]
     if not entries:
@@ -730,7 +790,7 @@ def prepare_video(
                     "--concurrent-fragments",
                     "8",
                     "-f",
-                    "best[height<=720][ext=mp4]/bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/best[height<=720]/best",
+                    "bestvideo[height<=720][vcodec^=avc1]+bestaudio[ext=m4a]/bestvideo[height<=720][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=720]+bestaudio/best[height<=720]/best",
                     "--merge-output-format",
                     "mp4",
                     "-o",
@@ -802,7 +862,7 @@ def _resolve_chunk_plan(slug: str, meta: dict, req_first: float, req_chunk: floa
 
 
 def get_worker_concurrency(urls: list[str]) -> int:
-    """並列実行するワーカー数。Modal (.modal.run) ならコストと速度のバランスが最良な既定 4 並列。"""
+    """並列実行するワーカー数。Modal (.modal.run) ならコスト効率最良の既定 3 並列。"""
     env_val = os.environ.get("EXTRACT_CONCURRENCY", "").strip()
     if not env_val:
         env_local = ROOT / "studio" / ".env.local"
@@ -815,7 +875,7 @@ def get_worker_concurrency(urls: list[str]) -> int:
     if env_val.isdigit():
         return max(1, min(5, int(env_val)))
     if any(".modal.run" in u for u in urls):
-        return max(4, len(urls))
+        return max(3, len(urls))
     return max(1, len(urls))
 
 
@@ -841,47 +901,66 @@ def run_batch_chunks(
     worker_count: int,
 ) -> None:
     """Modal の FIFO キューに必ず c1 -> c2 -> c3... の厳密な順番で入るよう 0.35s 間隔で投入し、Straggler も救済する。"""
-    indices = [k for k in range(start_chunk, end_chunk) if not (PUBLIC_MOTIONS / f"{slug}_c{k}.json").exists()]
-    if not indices:
-        return
-    log(f"batch-extracting {len(indices)} chunks (c{start_chunk}..c{end_chunk - 1}) in strict FIFO order (workers={worker_count})...")
-    with ThreadPoolExecutor(max_workers=worker_count + 1) as pool:
-        futs: dict[int, object] = {}
-        start_times: dict[int, float] = {}
-        next_pos = 0
+    batch_lock = PUBLIC_MOTIONS / f"{slug}.batch.lock"
+    my_pid = str(os.getpid())
+    batch_lock.write_text(my_pid, encoding="utf-8")
+    try:
+        indices = [k for k in range(start_chunk, end_chunk) if not (PUBLIC_MOTIONS / f"{slug}_c{k}.json").exists()]
+        if not indices:
+            return
+        log(f"batch-extracting {len(indices)} chunks (c{start_chunk}..c{end_chunk - 1}) in strict FIFO order (workers={worker_count})...")
+        with ThreadPoolExecutor(max_workers=worker_count + 2) as pool:
+            futs: dict[int, object] = {}
+            start_times: dict[int, float] = {}
+            next_pos = 0
 
-        initial_n = min(worker_count, len(indices))
-        for _ in range(initial_n):
-            k = indices[next_pos]
-            next_pos += 1
-            start_times[k] = time.time()
-            futs[k] = pool.submit(process_chunk, slug, raw_video, k, head_chunks, chunk_sec, total_dur, False, k)
-            time.sleep(0.35)
+            initial_n = min(worker_count, len(indices))
+            for _ in range(initial_n):
+                k = indices[next_pos]
+                next_pos += 1
+                start_times[k] = time.time()
+                futs[k] = pool.submit(process_chunk, slug, raw_video, k, head_chunks, chunk_sec, total_dur, False, k)
+                time.sleep(0.35)
 
-        rescued: set[int] = set()
-        while futs:
-            done_keys = [k for k, f in futs.items() if f.done()]
-            for k in done_keys:
-                f = futs.pop(k)
-                try:
-                    f.result()
-                except Exception as exc:
-                    log(f"batch chunk c{k} failed: {exc}")
-                if next_pos < len(indices) and len(futs) < worker_count:
-                    nk = indices[next_pos]
-                    next_pos += 1
-                    start_times[nk] = time.time()
-                    futs[nk] = pool.submit(process_chunk, slug, raw_video, nk, head_chunks, chunk_sec, total_dur, False, nk)
+            rescued: set[int] = set()
+            while futs:
+                done_keys = [k for k, f in futs.items() if f.done()]
+                for k in done_keys:
+                    f = futs.pop(k)
+                    try:
+                        f.result()
+                    except Exception as exc:
+                        log(f"batch chunk c{k} failed: {exc}")
+                    if next_pos < len(indices) and len(futs) < worker_count:
+                        nk = indices[next_pos]
+                        next_pos += 1
+                        start_times[nk] = time.time()
+                        futs[nk] = pool.submit(process_chunk, slug, raw_video, nk, head_chunks, chunk_sec, total_dur, False, nk)
 
-            now = time.time()
-            for k in sorted(list(futs.keys())):
-                if k not in rescued and (now - start_times[k]) > 15.0 and not (PUBLIC_MOTIONS / f"{slug}_c{k}.json").exists():
-                    if any((PUBLIC_MOTIONS / f"{slug}_c{m}.json").exists() for m in range(k + 1, end_chunk)):
-                        rescued.add(k)
-                        log(f"rescuing straggler c{k} on warm container...")
-                        pool.submit(process_chunk, slug, raw_video, k, head_chunks, chunk_sec, total_dur, False, 0, True)
-            if futs:
-                time.sleep(0.15)
+                # 再生で次に必要な最小チャンク k_min がコールド起動コンテナに捕まって長時間未完了なら、
+                # すでに温まっている空きコンテナへ救済ジョブを並走（16s 大判チャンクで無駄な二重実行しないよう閾値を調整）
+                if futs:
+                    now = time.time()
+                    k_min = min(futs.keys())
+                    rescue_sec = 11.0 if k_min <= 2 else 17.0
+                    if (
+                        k_min not in rescued
+                        and (now - start_times[k_min]) > rescue_sec
+                        and not (PUBLIC_MOTIONS / f"{slug}_c{k_min}.json").exists()
+                    ):
+                        c0_done = (PUBLIC_MOTIONS / f"{slug}_c0.json").exists()
+                        later_done = any((PUBLIC_MOTIONS / f"{slug}_c{m}.json").exists() for m in range(k_min + 1, end_chunk))
+                        if c0_done or later_done:
+                            rescued.add(k_min)
+                            log(f"rescuing next-needed chunk c{k_min} on warm container...")
+                            pool.submit(process_chunk, slug, raw_video, k_min, head_chunks, chunk_sec, total_dur, False, 0, True)
+                    time.sleep(0.15)
+    finally:
+        try:
+            if batch_lock.exists() and batch_lock.read_text(encoding="utf-8").strip() == my_pid:
+                batch_lock.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def main() -> None:
@@ -893,8 +972,8 @@ def main() -> None:
     parser.add_argument("--batch-to", type=int, default=None, help="一斉抽出の終了チャンク（排他）")
     parser.add_argument("--batch-workers", type=int, default=None, help="バッチ抽出スレッド数")
     parser.add_argument("--warmup", action="store_true", help="Modal GPU コンテナ群を先行ウォームアップして即終了")
-    parser.add_argument("--first-chunk-sec", type=float, default=7.5, help="初回チャンクの秒数（既定 7.5秒）")
-    parser.add_argument("--chunk-sec", type=float, default=10.0, help="後半チャンク秒数（既定 10秒）")
+    parser.add_argument("--first-chunk-sec", type=float, default=8.0, help="初回チャンクの秒数（既定 8.0秒）")
+    parser.add_argument("--chunk-sec", type=float, default=16.0, help="後半チャンク秒数（既定 16.0秒）")
     parser.add_argument("--worker", type=int, default=None, help="優先使用する Colab ワーカー番号（0始まり）")
     parser.add_argument("--force", action="store_true", help="キャッシュを無視して再取得")
     args = parser.parse_args()
@@ -903,7 +982,7 @@ def main() -> None:
     PUBLIC_MOTIONS.mkdir(parents=True, exist_ok=True)
     PUBLIC_AUDIO.mkdir(parents=True, exist_ok=True)
     req_first_sec = max(5.0, min(60.0, float(args.first_chunk_sec)))
-    req_chunk_sec = max(10.0, min(60.0, float(args.chunk_sec)))
+    req_chunk_sec = max(8.0, min(60.0, float(args.chunk_sec)))
     urls = get_colab_extract_urls()
     worker_count = get_worker_concurrency(urls)
 
@@ -955,9 +1034,6 @@ def main() -> None:
     if not args.query:
         raise RuntimeError("query or --id is required")
 
-    # YouTube 検索・DL を待つ間に Modal コンテナ群（既定 4 台）を先行ウォームアップ開始
-    prewarm_modal_workers(urls, count=worker_count)
-
     slug = f"{make_slug(args.query)}-full"
     slug, raw_video, audio_file, meta, needs_audio_extract = prepare_video(
         args.query, slug, args.force, req_first_sec, req_chunk_sec
@@ -966,10 +1042,12 @@ def main() -> None:
     head_chunks, chunk_sec = _resolve_chunk_plan(slug, meta, req_first_sec, req_chunk_sec)
     num_chunks = calc_num_chunks(total_dur, head_chunks, chunk_sec)
 
-    # c0 が最優先で温まった 1 台目を掴んだ直後（0.9s 後）に c1 -> c2 -> c3... を厳密な先着順でキューへ並べる
+    # c0 が最優先で温まった 1 台目を掴んだ直後（0.8s 後）に 4 ワーカーで c1 -> c2 -> c3... を厳密な先着順で投入
     if args.chunk == 0 and num_chunks >= 2:
+        (PUBLIC_MOTIONS / f"{slug}.batch.lock").write_text(str(os.getpid()), encoding="utf-8")
+
         def _delayed_batch_launch() -> None:
-            time.sleep(0.9)
+            time.sleep(0.8)
             subprocess.Popen(
                 [
                     sys.executable,
@@ -979,7 +1057,7 @@ def main() -> None:
                     "--batch-from",
                     "1",
                     "--batch-workers",
-                    str(max(1, worker_count - 1)),
+                    str(worker_count),
                 ],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,

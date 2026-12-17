@@ -1,0 +1,25 @@
+# MIRAGE Project LLM Wiki — Log
+
+- 2026-12-09 [Init]: `mirage-v2/wiki/` を初期化。GVHMR+HaMeR ダンス＆レベル2コスト最適化知見、および `gemini-4-live` 音声・カメラ視覚・LLM Wiki 記憶設計を初回コンパイル。
+- 2026-12-09 [Feature/Verify]: `/api/live/voices`・`useGeminiLive.setVoice`・`VoiceSelector.tsx` を実装し、`v1beta/voices` の日本語ネイティブ拡張ボイス全115種（および全言語3,000種超）が `gemini-4-live` でリアルタイム発話可能なことを実機確認。
+- 2026-12-09 [Decision]: MIRAGE の既定ボイスを `ja-jp-podcaster-2`（Podcaster 2）へ変更し、最終候補3種（`ja-jp-podcaster-2` / `ja-jp-concierge-3` / `ja-jp-storyteller-1`）を `wiki/mirage/persona-and-voice.md` と厳選先頭リストに記録。
+- 2026-12-10 [Feature/Verify]: リアルタイムカメラ視覚（`gemini-4-live` 1FPS `sendRealtimeInput({ video })` × MediaPipe 60fps アイコンタクト・笑顔反射・人感ゲート）を実装。実機テストで `video` 形式による画像文字・色の認識成功と旧 `media` 形式の不適合を確認。
+- 2026-12-10 [Feature/Verify]: MIRAGE 記憶システム（LLM Wiki 2段構成）を実装。`/api/mirage/memory`（Hot Memory 注入・Deep Memory 検索・`gemini-3.5-flash` 記憶コンパイラ）、`recall_memory` / `remember_memory` ツール、セッション終了時自動学習、および右上 `MEMORY` ビューア UI を接続。
+- 2026-12-10 [Research]: 3DGS の標準化・Web配信・アバター技術を調査し `wiki/dev/3dgs-research.md` に記録。
+- 2026-12-10 [Update/Fix]: MIRAGE 記憶コンパイラ（`/api/mirage/memory`）を OpenRouter `meta/muse-ember-1.1:free` メイン ＋ Gemini `gemini-3.5-flash-lite` フォールバック構成へ整備。連続文字起こしチャンク結合とコンパイル失敗時のログ保持ガードを追加。
+- 2026-12-10 [Feature]: `DanceStage.tsx` に完全自動記憶整理トリガー（30秒アイドル自動コンパイル、切断時自動整理、`pagehide` 時の `keepalive` 自動送信、二重実行防止）を追加。
+- 2026-12-10 [Research]: MIRAGE 向け 3DGS 実践リサーチを実施。`@sparkjsdev/spark`（WebGL2 深度合成・`SplatSkinning`）・Three.js r186 ネイティブ 3DGS・`LHM`/`ExAvatar`/`LAM` を比較し、`wiki/dev/3dgs-research.md` へ2段階導入案を統合。
+- 2026-12-10 [Research/Decision]: アバター本体 3DGS 化を優先方針に確定。`aigc3d/LHM`/`LHM++`＋`Visionary-Laboratory/visionary`（ONNX+WebGPU+Three.js）・`ExAvatar`・`GUAVA` の実力と制約（実写特化・指/口パク課題）を調査し `wiki/dev/3dgs-research.md` を更新。
+- 2026-12-10 [Verify]: `character/lhm_avatar_modal.py`（CPU `aria2c` 16並列キャッシュ＋Modal L4/A10G＋Python 3.11 `chumpy` 互換シム）で `mirage_concept_clean.png` から `LHM-1B-HF` 3DGS アバター動画（`character/lhm_preview/mirage_LHM-1B-HF_mimo1.mp4`）を生成成功。RE:4 系コンセプトの顔・髪・シアー・レザー・指の再現を実機確認。
+- 2026-12-10 [Verify]: `character/lhmpp_avatar_modal.py`（ModelScope `aria2c` 16並列キャッシュ＋Modal A10/L4）で 6 視点画像セット（`character/lhmpp_views/`）から `LHMPP-700M-PixelShuffle` 160,000 点 3DGS `.ply`（`character/lhmpp_preview/mirage_LHMPP-700M-PixelShuffle_6v.ply` / 10.6 MB）を生成成功。
+- 2026-12-11 [Research/Strategy]: `/Users/apple/video/wiki/`（`gane.wav` × Remotion MV 戦略）を踏まえ案 C を深掘り。`aigc3d/LAM`（顔ドアップ＋52 ARKit＋WebGL 60fps）と `ExAvatar`（10秒 I2V 回転動画→全身 SMPL-X 個別最適化）の2段階パイプラインを `wiki/dev/3dgs-research.md` に統合。
+- 2026-12-12 [Verify]: Google Flow（`Omni 1.2 Flash`・`9:16` 縦長・全6視点素材・1080p アップスケール）で完全一貫の 360° 回転動画（`character/exavatar_input/mirage_omni12_1080p.mp4`）を自動取得。並行して `character/lam_head_modal.py`（`LAM-20K`）で RE:4 級の顔ドアップ 3DGS 動画（`character/lam_preview/mirage_LAM20K_Look_In_My_Eyes.mp4`）と、1080p 均等 8 視点の `LHM++` 160,000 点 `.ply` を生成完了。
+- 2026-12-13 [Feature/Verify]: Track A（`LAM-20K` → Blender 5.3 → `mirage_lam_head.zip` → Next.js `/head` 60fps WebGL リアルタイム対話＋視線追従＋透過背景）と Track B（`ExAvatar` Modal L40S 全身 3DGS 個別学習・167,390 点 `.ply` & 360° 動画）の両トラックを完了・検証し `wiki/dev/3dgs-research.md` を更新。
+- 2026-12-16 [Feature/Verify]: PostgreSQL 17 + Drizzle ORM（正規化5テーブル・LLM Wiki デュアルライト・`/api/mirage/db`・`/studio/sessions`）を構築。さらに 3DGS 頭部を `FlexAvatar (CVPR 2026 / FLEX-1)` の8アングル 360° 暗背景ダイレクト最適化（53,692点 / 3.48 MB・継ぎ目ゼロ）へ刷新し、`@sparkjsdev/spark 2.4`（`preBlurAmount=0.22, blurAmount=0`）で PBR 5本指ボディと統合した `/model` ビューア＆`/dance` を実機検証完了。`wiki/dev/3dgs-research.md`・`wiki/dev/database.md`・`wiki/index.md` を更新。
+- 2026-12-16 [Feature/Verify]: `FlexAvatar` 360° 3DGS 頭部へ v2 統合ランタイム（60fps スプリング髪揺れ物理 `10,737` 点 ＋ FLAME 8表情 `dxyz+drgb+dop` モーフ `2.52 MB`）を実装し、`/model` の「ダンス」再生修正・上顔面マスクによる「驚き」歯黒ずみ解消を含め実機検証完了。`wiki/dev/3dgs-research.md`・`wiki/index.md` を更新。
+- 2026-12-16 [Feature/Verify]: Modal L40S で FLAME `exp[0:30]` 自動スキャンを実施し、眉上げ（`+5.41mm`）・キリッ眉（`-3.93mm`）・困り眉（`+4.84mm`）＋左右独立「片眉クイッ」を含む全12表情モーフ（`3.77 MB`）へ拡充。`/model` 顔アップ実機検証（エラー 0 件）完了。
+- 2026-12-17 [Decision/Verify]: `ExAvatar` 3DGS ボディの GPU Dual-Quaternion `SplatSkinning` 実機検証を実施した結果、ダンス時の肘・腕関節の自然な曲がり・陰影で PBR メッシュが明確に優位と判断。実験コードをリバートし、**「PBR ボディ（今後高品質化）× 360° FlexAvatar 3DGS 頭部」** 方針を最終確定（`wiki/dev/3dgs-research.md` 記録）。
+- 2026-12-17 [Feature/Verify]: PBR ボディを `TRELLIS.2-4B (1536_cascade / 14.3万面 / 4K PBR)`＋2K Normal Map 合成へ刷新。さらに `xatlas` 4,421 分断破片の UV 保持結合（`Bone Heat unweighted_verts=0`）・全30指ボーンの Michelle 基準軸統一・`occluderCore`/`Mirage_Collar_Mat` 撤去による純粋首接続（`Y=-2.2cm / Z=-1.4cm`）を実施し `/model` 全身・背面・手元・ダンス実機検証完了。`wiki/dev/3dgs-research.md`・`wiki/index.md` 更新。
+- 2026-12-16 [MirageMemory]: owner-profile.md に「사용자의 이름은 가온이입니다.」を記録
+- 2026-12-16 [MirageMemory]: ユーザー（カオン）からのiKON「LOVE SCENARIO」ダンスリクエストに対応した履歴を追加しました。
+- 2026-12-17 [MirageMemory]: カオンからのiKON「LOVE SCENARIO」のダンスリクエストに対応し、ステージの思い出とプロフィールを更新した。

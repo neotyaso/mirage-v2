@@ -52,8 +52,8 @@ export async function POST(request: Request) {
         : 5;
     const chunkSec =
       typeof body.chunkSec === "number" && Number.isFinite(body.chunkSec)
-        ? Math.max(10, Math.min(60, body.chunkSec))
-        : 10;
+        ? Math.max(8, Math.min(60, body.chunkSec))
+        : 16;
     const worker =
       typeof body.worker === "number" && Number.isFinite(body.worker) ? Math.max(0, Math.floor(body.worker)) : null;
     const pyArgs = id
