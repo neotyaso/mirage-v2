@@ -12,11 +12,21 @@ export type HybridExpressionPreset =
   | "cool"
   | "sad";
 
+export type HybridDanceMood = "cool" | "hype" | "cute" | "chill";
+
 export interface HybridExpressionInput {
   audioLevel?: number;
   smile?: number;
   surprised?: number;
   preset?: HybridExpressionPreset;
+  /** ダンス中かどうか（true のとき自動で60fps表情コレオグラフィを駆動） */
+  dancing?: boolean;
+  /** 曲のビートパルス 0..1（/dance の実ビート、/model では内部リズム自動生成） */
+  beatPulse?: number;
+  /** 曲スタイルに応じた表情トーン（既定 "cool": クール＆色気寄り） */
+  danceMood?: HybridDanceMood;
+  /** 曲エネルギー 0..1 */
+  danceEnergy?: number;
 }
 
 export interface Hybrid3dgsHeadController {
@@ -271,6 +281,7 @@ export function createHybrid3dgsHead(params: {
 
   let smoothedAudio = 0;
   let smoothedSmile = 0;
+  const smoothTargetW: Record<string, number> = {};
   const blinkState = { nextAt: 2.6, startAt: -1, duration: 0.15 };
 
   // 60fps 髪揺れスプリング物理状態（mixamorig:Head のワールド加速度＆Yaw回転からボブ毛先を自然に揺らす）
@@ -491,6 +502,135 @@ export function createHybrid3dgsHead(params: {
       // 眉頭が優しく上がる困り眉
       weights.browSad = 0.95;
       weights.smile = 0.0;
+    } else if (expr?.dancing) {
+      // 4b. ダンス中 60fps 自動表情コレオグラフィ（クール＆色気ベース＋曲スタイル連動）
+      const mood: HybridDanceMood = expr.danceMood ?? "cool";
+      const energy = clamp01(expr.danceEnergy ?? 0.78);
+      const grooveBeat =
+        expr.beatPulse !== undefined
+          ? clamp01(expr.beatPulse)
+          : Math.pow(0.5 + 0.5 * Math.sin(t * 12.78), 3); // House_Dancing (~122 BPM)
+      const phrase = (t * 0.42) % 8.0; // 約 19 秒で 8 フレーズを滑らかに巡回
+      const softWave = 0.5 + 0.5 * Math.sin(t * 1.15);
+      const winkBell = (center: number, halfW = 0.2) => {
+        const d = Math.abs(phrase - center);
+        return d < halfW ? Math.pow(Math.cos((d / halfW) * Math.PI * 0.5), 2) : 0;
+      };
+
+      let dSmile = 0.18;
+      let dFurrow = 0;
+      let dBrowUp = 0;
+      let dBrowLeft = 0;
+      let dBrowSad = 0;
+      let dWinkL = 0;
+      let dSing = 0;
+
+      if (mood === "cool") {
+        // クール＆色気ベース: キリッ → 片眉クイッ → ライブ笑顔 → キリッ決め → さりげないウィンク → 眉上げ微笑
+        if (phrase < 2.0) {
+          dFurrow = 0.44 + 0.18 * grooveBeat;
+          dSmile = 0.16 + 0.08 * softWave;
+          dSing = 0.22 * grooveBeat;
+        } else if (phrase < 3.4) {
+          dBrowLeft = 0.78;
+          dSmile = 0.42;
+          dSing = 0.14 * grooveBeat;
+        } else if (phrase < 5.0) {
+          dSmile = 0.66 + 0.12 * grooveBeat;
+          dBrowUp = 0.28;
+          dSing = 0.28 * grooveBeat;
+        } else if (phrase < 6.2) {
+          dFurrow = 0.72;
+          dSmile = 0.08;
+          dSing = 0.18 * grooveBeat;
+        } else if (phrase < 7.0) {
+          dWinkL = winkBell(6.6, 0.22);
+          dSmile = 0.6;
+        } else {
+          dSmile = 0.36;
+          dBrowUp = 0.36;
+          dSing = 0.22 * grooveBeat;
+        }
+      } else if (mood === "hype") {
+        // ライブ盛り上がり: 弾ける笑顔・眉上げ・サビ口ずさみ・ドロップのキリッ決め
+        if (phrase < 2.4) {
+          dSmile = 0.72 + 0.14 * grooveBeat;
+          dBrowUp = 0.45;
+          dSing = 0.34 * grooveBeat;
+        } else if (phrase < 4.0) {
+          dFurrow = 0.58;
+          dBrowLeft = 0.32;
+          dSmile = 0.32;
+          dSing = 0.28 * grooveBeat;
+        } else if (phrase < 5.2) {
+          dWinkL = winkBell(4.6, 0.22);
+          dSmile = 0.78;
+        } else {
+          dSmile = 0.68 + 0.12 * softWave;
+          dBrowUp = 0.52 * grooveBeat;
+          dSing = 0.32 * grooveBeat;
+        }
+      } else if (mood === "cute") {
+        // キュート系: 明るい笑顔・眉上げ・ウィンク多め
+        if (phrase < 2.2) {
+          dSmile = 0.78;
+          dBrowUp = 0.42;
+          dSing = 0.24 * grooveBeat;
+        } else if (phrase < 3.2) {
+          dWinkL = winkBell(2.7, 0.24);
+          dSmile = 0.75;
+        } else if (phrase < 6.0) {
+          dSmile = 0.68 + 0.14 * softWave;
+          dBrowUp = 0.36;
+          dSing = 0.26 * grooveBeat;
+        } else {
+          dWinkL = winkBell(6.8, 0.24);
+          dSmile = 0.8;
+        }
+      } else {
+        // chill: 柔らかな微笑み・切ない眉ニュアンス・ゆったり息遣い
+        if (phrase < 3.5) {
+          dSmile = 0.32 + 0.12 * softWave;
+          dBrowUp = 0.24;
+          dSing = 0.16 * grooveBeat;
+        } else if (phrase < 5.8) {
+          dSmile = 0.24;
+          dBrowSad = 0.36 * softWave;
+          dSing = 0.18 * grooveBeat;
+        } else {
+          dSmile = 0.44;
+          dBrowLeft = 0.35;
+          dSing = 0.14 * grooveBeat;
+        }
+      }
+
+      const scaleE = 0.75 + 0.25 * energy;
+      weights.smile = Math.max(weights.smile ?? 0, clamp01(dSmile * scaleE));
+      if (dFurrow > 0.01) weights.browFurrow = clamp01(dFurrow * scaleE);
+      if (dBrowUp > 0.01) weights.browInnerUp = Math.max(weights.browInnerUp ?? 0, clamp01(dBrowUp * scaleE));
+      if (dBrowLeft > 0.01) weights.browRaiseLeft = clamp01(dBrowLeft * scaleE);
+      if (dBrowSad > 0.01) weights.browSad = clamp01(dBrowSad * scaleE);
+      if (dWinkL > 0.05) {
+        weights.eyeBlinkLeft = Math.max(weights.eyeBlinkLeft ?? 0, clamp01(dWinkL * 0.92));
+        weights.eyeBlinkRight = 0;
+      }
+      // Gemini 発話中でなければビート連動の自然な息遣い・口ずさみを加算（安全上限で口元崩れゼロ）
+      if (smoothedAudio <= 0.03 && dSing > 0.02) {
+        const singGate = 0.5 + 0.5 * Math.sin(t * 6.4);
+        weights.jawOpen = clamp01(dSing * (0.55 + 0.45 * singGate) * 0.85);
+        weights.mouthPucker = clamp01(dSing * 0.32 * (1 - singGate));
+      }
+    }
+
+    // 5. 全ターゲットへ滑らかな指数スムージングを適用（表情遷移のカクつきをゼロ化）
+    for (const name of Object.keys(morphRt.targets)) {
+      const target = weights[name] ?? 0;
+      const prev = smoothTargetW[name] ?? 0;
+      const isFast = name.startsWith("eyeBlink") || name === "jawOpen" || name === "mouthPucker";
+      const alpha = isFast ? 0.36 : 0.11;
+      const next = prev + (target - prev) * alpha;
+      smoothTargetW[name] = Math.abs(next) < 0.002 ? 0 : next;
+      weights[name] = smoothTargetW[name];
     }
 
     // 表情・髪揺れのどちらにも変化が無ければスキップ（省CPU）

@@ -10,6 +10,7 @@ import { loadMixamoRig } from "@/src/dance/mixamo";
 import {
   createHybrid3dgsHead,
   type Hybrid3dgsHeadController,
+  type HybridDanceMood,
   type HybridExpressionPreset,
 } from "@/src/dance/hybrid3dgsHead";
 
@@ -65,6 +66,11 @@ export function ModelViewerStage() {
   const exprPresetRef = useRef<HybridExpressionPreset>("neutral");
   exprPresetRef.current = exprPreset;
   const [motion, setMotion] = useState<MotionMode>("Idle");
+  const motionRef = useRef<MotionMode>("Idle");
+  motionRef.current = motion;
+  const [danceMood, setDanceMood] = useState<HybridDanceMood>("cool");
+  const danceMoodRef = useRef<HybridDanceMood>("cool");
+  danceMoodRef.current = danceMood;
   const [bg, setBg] = useState<BgPreset>("dark");
   const [gridOn, setGridOn] = useState(true);
   const [autoRotate, setAutoRotate] = useState(false);
@@ -363,7 +369,11 @@ export function ModelViewerStage() {
       }
 
       controls.update();
-      hybridHead?.update({ preset: exprPresetRef.current });
+      hybridHead?.update({
+        preset: exprPresetRef.current,
+        dancing: motionRef.current === "Dance",
+        danceMood: danceMoodRef.current,
+      });
       renderer.render(scene, camera);
     };
     raf = requestAnimationFrame(animate);
@@ -663,6 +673,46 @@ export function ModelViewerStage() {
                 </button>
               ))}
             </div>
+            {motion === "Dance" && modelMode === "hybrid_pbr" && head3dgsOn && (
+              <div style={{ display: "flex", flexDirection: "column", gap: 5, marginTop: 4 }}>
+                <div style={{ fontSize: 11, opacity: 0.72 }}>
+                  ダンス自動表情ムード{exprPreset !== "neutral" ? "（表情を通常に戻すと反映）" : ""}
+                </div>
+                <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 5 }}>
+                  {(
+                    [
+                      ["cool", "クール"],
+                      ["hype", "盛り上げ"],
+                      ["cute", "キュート"],
+                      ["chill", "チル"],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => {
+                        setDanceMood(id);
+                        setExprPreset("neutral");
+                      }}
+                      style={{
+                        padding: "5px 8px",
+                        borderRadius: 7,
+                        border: "1px solid rgba(255,255,255,0.14)",
+                        cursor: "pointer",
+                        fontSize: 11,
+                        background:
+                          danceMood === id && exprPreset === "neutral"
+                            ? "rgba(244, 114, 182, 0.34)"
+                            : "rgba(255,255,255,0.05)",
+                        color: danceMood === id && exprPreset === "neutral" ? "#fce7f3" : "#cbd5e1",
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Head Fine-Tune Sliders */}

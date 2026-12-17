@@ -1336,6 +1336,10 @@ export function DanceStage() {
         audioLevel: geminiOutLevelRef.current,
         smile: f.presentRef.current ? f.expressionRef.current.smile : 0,
         surprised: f.presentRef.current ? f.expressionRef.current.surprised : 0,
+        dancing: mode === "dance",
+        beatPulse: pulse,
+        danceMood: danceCue.style,
+        danceEnergy: danceCue.energy,
       });
       composer.render();
     };
