@@ -23,7 +23,7 @@ import modal
 
 APP_NAME = "mirage-gvhmr-worker"
 GPU = ["L4", "A10G"]  # L4 ($0.80/h) 最優先、L4 枯渇時のみ A10G で空き待ち停止を防止
-KEEP_WARM = 0  # 通常時は 0（アイドル課金 $0）。デモ本番のみ 3 にする
+KEEP_WARM = 1  # ホットスタンバイ。GPU が常駐するのでアイドル中も課金される
 GVHMR_DIR = "/root/GVHMR"
 CKPT_DIR = f"{GVHMR_DIR}/inputs/checkpoints"
 HAMER_DIR = "/root/hamer"
