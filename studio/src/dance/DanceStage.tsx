@@ -1332,12 +1332,13 @@ export function DanceStage() {
         targetZ: stageZ,
       });
 
+      const rhythm = audio.getPhase();
       hybridHead?.update({
         audioLevel: geminiOutLevelRef.current,
         smile: f.presentRef.current ? f.expressionRef.current.smile : 0,
         surprised: f.presentRef.current ? f.expressionRef.current.surprised : 0,
         dancing: mode === "dance",
-        beatPulse: pulse,
+        danceBeat: rhythm.playing ? rhythm.bar * 4 + rhythm.beat + rhythm.phase : undefined,
         danceMood: danceCue.style,
         danceEnergy: danceCue.energy,
       });
