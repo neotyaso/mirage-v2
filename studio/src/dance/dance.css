@@ -217,9 +217,10 @@ body {
   inset: 0;
   z-index: 10;
   display: grid;
-  place-items: center;
-  padding: 24px;
-  background: #000;
+  align-items: center;
+  padding: clamp(22px, 6vw, 100px);
+  overflow: auto;
+  background: linear-gradient(90deg, #050609dc, #05060988 32%, transparent 67%);
   transition: opacity 700ms ease, visibility 700ms ease;
 }
 
@@ -244,7 +245,7 @@ body {
 
 .dj-start h1 {
   margin: 0;
-  font-size: clamp(72px, 15vw, 150px);
+  font-size: clamp(54px, 9vw, 145px);
   font-weight: 700;
   line-height: 0.82;
   letter-spacing: -0.04em;
@@ -294,8 +295,10 @@ body {
 .dj-start small {
   display: block;
   margin-top: 14px;
-  color: rgba(255, 255, 255, 0.55);
-  font-size: 10px;
+  color: #ceced1;
+  max-width: 360px;
+  line-height: 1.7;
+  font-size: 11px;
   letter-spacing: 0.08em;
 }
 
@@ -1038,4 +1041,66 @@ body {
 .dj-mem-refresh:hover {
   color: var(--dj-ink);
   border-color: rgba(94, 231, 255, 0.5);
+}
+
+.dj:not(.is-started) :is(.dj-top, .dj-readout),
+.dj.is-cinema :is(.dj-top, .dj-readout, .dj-chat, .dj-subtitle, .dj-vision-hud) {
+  display: none;
+}
+
+.dj-entry {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.dj-entry button:first-child {
+  background: #f3f1ea;
+  color: #121316;
+}
+
+.dj-entry button:first-child:is(:hover, :focus-visible) {
+  background: #ecd3ad;
+}
+
+.dj-reveal {
+  position: absolute;
+  right: 18px;
+  bottom: 18px;
+  z-index: 4;
+  color: white;
+  border: 1px solid #ffffff55;
+  border-radius: 24px;
+  background: #0007;
+  letter-spacing: .16em;
+  padding: 12px 16px;
+  font-size: 10px;
+  cursor: pointer;
+  opacity: .45;
+}
+
+.dj-reveal:is(:hover, :focus-visible) { opacity: 1; }
+
+@media (max-aspect-ratio: 6/5) {
+  .dj-start {
+    align-items: end;
+    padding-bottom: max(24px, env(safe-area-inset-bottom));
+    background: linear-gradient(0deg, #050609f5, #050609a8 26%, transparent 62%);
+  }
+  .dj-start h1 { font-size: 12vw; }
+  .dj-start-copy, .dj-kicker { margin: 12px 0; font-size: 10px; }
+  .dj-entry { gap: 8px; }
+  .dj-entry button { padding: 14px 12px; letter-spacing: .08em; font-size: 10px; }
+}
+
+.dj-top-right {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+@media (max-width: 720px) {
+  .dj-top { flex-direction: column; gap: 8px; }
+  .dj-top-right { justify-content: flex-start; }
+  .dj-readout { display: none; }
 }
