@@ -3,7 +3,7 @@ import { VoiceSelector } from "./VoiceSelector";
 import { MemoryPanel } from "./MemoryPanel";
 import type { DanceSession } from "./useDanceSession";
 
-export function StageControls({ controls, vision }: Pick<DanceSession, "controls" | "vision">) {
+export function StageControls({ controls, vision, stageLabel }: Pick<DanceSession, "controls" | "vision"> & { stageLabel: string }) {
   const { gemini, toggleTalk, talkConnecting, micOn, handleVoiceSelect, head3dgsOn,
     toggleHead, toggleMusic, head3dgsStatus, memoryVersion, playedSongsCount, memoryCompiling,
     lastMemoryNote, compileSessionMemory, generating, generateWalk, show, camFixed,
@@ -15,7 +15,7 @@ export function StageControls({ controls, vision }: Pick<DanceSession, "controls
         <Link className="dj-brand-mark" href="/">
           MIRAGE
         </Link>
-        <span className="dj-brand-sub">VOID　/　01</span>
+        <span className="dj-brand-sub">{stageLabel}</span>
       </div>
       <div className="dj-top-right">
         <span className="dj-live">

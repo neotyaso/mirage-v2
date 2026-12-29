@@ -23,3 +23,10 @@
 - 2026-12-16 [MirageMemory]: owner-profile.md に「사용자의 이름은 가온이입니다.」を記録
 - 2026-12-16 [MirageMemory]: ユーザー（カオン）からのiKON「LOVE SCENARIO」ダンスリクエストに対応した履歴を追加しました。
 - 2026-12-17 [MirageMemory]: カオンからのiKON「LOVE SCENARIO」のダンスリクエストに対応し、ステージの思い出とプロフィールを更新した。
+- 2026-12-26 [Feature/Verify]: VEIL の透過、反射、接地と首元を調整。横・縦画面を検証。[検証条件と画像](dev/veil.md)
+- 2026-12-26 [Research]: 頭部 PLY と12表情の JSON・BIN を照合し、配布時の件数を訂正。[教授向けの説明と実演手順](dev/face-morphs.md)
+- 2026-12-26 [Research]: [VEIL](dev/veil.md) に顔の表情差分を布へ応用する案を記録。未実装。
+- 2026-12-26 [Feature/Verify]: [VEIL](dev/veil.md) の右手前1枚でメッシュと動的3DGSの2密度を実装し、Chromeで比較。33姿勢の補間テストと画像比較ページを追加。
+- 2026-12-26 [Feature/Verify]: [VEIL](dev/veil.md) の幕と反射床を刷新。冒頭の全身構図、横画面の6カット、縦画面、旧版の3DGS比較を確認。[新旧と原案の比較ページ](../docs/stage-concepts/mirage/veil/index.html)を追加。
+- 2026-12-28 [Feature/Verify]: [VEIL](dev/veil.md) の幕8枚にBlenderの布シミュレーションを適用。開演ポーズ、絹の透過光、[3DGS頭部の照明と風](dev/face-morphs.md)、衣装と足元の接地を調整し、本番版で撮影。
+- 2026-12-29 [Verify]: [VEIL](dev/veil.md) の30Hzでの画質維持と[比較ページ](../docs/stage-concepts/mirage/veil/index.html)の4つの画面幅を確認。横・縦の開演カットを高解像度版に更新。

@@ -56,6 +56,10 @@ body {
     repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.018) 0 1px, transparent 1px 4px);
 }
 
+.dj[data-stage="VEIL"]::after {
+  background: radial-gradient(ellipse at 50% 42%, transparent 45%, rgba(35, 0, 5, .32));
+}
+
 .dj-top {
   position: absolute;
   top: 0;
@@ -1080,6 +1084,23 @@ body {
 }
 
 .dj-reveal:is(:hover, :focus-visible) { opacity: 1; }
+
+/* The opening pose extends to the left of centre by about 24vh. */
+@media (aspect-ratio > 6/5) {
+  .dj[data-stage="VEIL"] .dj-start h1 {
+    font-size: clamp(40px, 10.8vw - 6.3vh, 145px);
+  }
+}
+
+@media (aspect-ratio > 6/5) and (max-width: 980px) {
+  .dj[data-stage="VEIL"] .dj-entry { gap: 8px }
+  .dj[data-stage="VEIL"] .dj-entry button {
+    padding: 14px 12px;
+    letter-spacing: .08em;
+    font-size: 10px;
+  }
+  .dj[data-stage="VEIL"] .dj-start small { max-width: 35vw }
+}
 
 @media (max-aspect-ratio: 6/5) {
   .dj-start {

@@ -1,3 +1,5 @@
+import type { LoadSpark } from "./stageSplats";
+import { createPortraitLight, type VeilPortrait } from "./veilPortrait";
 import * as THREE from "three";
 import type { PackedSplats, SplatMesh } from "@sparkjsdev/spark";
 
@@ -242,9 +244,14 @@ async function initMorphRuntime(packed: PackedSplats): Promise<MorphRuntime | nu
 
 export function createHybrid3dgsHead(params: {
   renderer: THREE.WebGLRenderer;
+  loadSpark?: LoadSpark;
   scene: THREE.Scene;
   model: THREE.Object3D;
   initialEnabled?: boolean;
+  neckOverlap?: number;
+  tint?: THREE.Color;
+  portrait?: VeilPortrait;
+  keepCollar?: boolean;
   onStatusChange?: (status: "loading" | "ready" | "error") => void;
 }): Hybrid3dgsHeadController {
   const { renderer, scene, model, onStatusChange } = params;
@@ -255,6 +262,7 @@ export function createHybrid3dgsHead(params: {
   const headBone = findHeadBone(model);
   const oldHeadMeshes: THREE.Object3D[] = [];
   model.traverse((obj) => {
+    if (params.keepCollar && obj.name === "Mirage_Collar") return;
     if (isOldHeadMesh(obj)) {
       oldHeadMeshes.push(obj);
     }
@@ -265,6 +273,7 @@ export function createHybrid3dgsHead(params: {
   const box = new THREE.Box3().setFromObject(model);
   const modelHeight = box.max.y - box.min.y;
   const scaleFactor = modelHeight > 0.2 ? modelHeight / RAW_MIRAGE_HEIGHT : 1.0;
+  const neckOverlap = (params.neckOverlap ?? 0) / scaleFactor;
 
   const restBoneQuat = new THREE.Quaternion();
   const restModelQuat = new THREE.Quaternion();
@@ -310,6 +319,7 @@ export function createHybrid3dgsHead(params: {
 
   let sparkObj: (THREE.Object3D & { dispose?: () => void }) | null = null;
   let splatObj: SplatMesh | null = null;
+  let portraitLight: ReturnType<typeof createPortraitLight> | undefined;
   let morphRt: MorphRuntime | null = null;
 
   let smoothedAudio = 0;
@@ -330,6 +340,9 @@ export function createHybrid3dgsHead(params: {
   const deltaQuat = new THREE.Quaternion();
   const hairDisp = new THREE.Vector3();
   const hairVel = new THREE.Vector3();
+  const windTarget = new THREE.Vector3();
+  const tipWind = new THREE.Vector3();
+  const windVelocity = new THREE.Vector3();
   let spinLag = 0;
   let spinLagVel = 0;
   let spinFlare = 0;
@@ -413,6 +426,13 @@ export function createHybrid3dgsHead(params: {
     localForce.x += Math.sin(t * 1.85) * 0.0015 + Math.sin(t * 3.1) * 0.0006;
     localForce.z += Math.cos(t * 1.45) * 0.0012;
     localForce.y += Math.sin(t * 2.4) * 0.0007;
+    if (params.portrait) {
+      // The stage fan stays fixed in the room while the dancer turns.
+      windTarget.copy(params.portrait.wind).applyQuaternion(invHostQuat);
+      windVelocity.addScaledVector(windTarget.sub(tipWind), 43 * dt);
+      windVelocity.multiplyScalar(Math.exp(-8.4 * dt));
+      tipWind.addScaledVector(windVelocity, dt);
+    }
 
     // 3軸スプリングダンパー積分（ボブ髪らしい軽やかなコシと収束）
     const k = 74.0;
@@ -787,6 +807,7 @@ export function createHybrid3dgsHead(params: {
       const neckWeight = morphRt.neckWeights[slot];
       if (neckWeight > 0) {
         blendRotation.identity().slerp(neckDelta, neckWeight);
+        tmpCenter.y -= neckOverlap * neckWeight;
         tmpCenter.add(pivotOffset).applyQuaternion(blendRotation).sub(pivotOffset);
         tmpSplatQuat.premultiply(blendRotation);
       }
@@ -805,29 +826,29 @@ export function createHybrid3dgsHead(params: {
       );
     }
     packed.needsUpdate = true;
-    splatObj?.updateVersion();
+    if (!portraitLight) splatObj?.updateVersion();
   };
 
   if (headBone) {
     onStatusChange?.("loading");
-    void import("@sparkjsdev/spark")
-      .then(({ SparkRenderer, SplatMesh }) => {
+    void (params.loadSpark ? params.loadSpark() : import("@sparkjsdev/spark"))
+      .then(({ SparkRenderer, SplatMesh, dyno }) => {
         if (disposed) return;
-        // /head (gaussian-splat-renderer-for-lam, antialiased=false) と同一の鮮明シェーダー数式:
-        // blurAmount=0 にして極小スプラット（まつ毛・毛先・シルバーピアス・肌目）のアルファ減衰を無効化
-        const spark = new SparkRenderer({
-          renderer,
-          preBlurAmount: 0.22,
-          blurAmount: 0.0,
-        });
-        spark.frustumCulled = false;
-        scene.add(spark);
-        sparkObj = spark as unknown as THREE.Object3D & { dispose?: () => void };
+        // The standalone model viewer still owns its renderer.
+        if (!params.loadSpark) {
+          const spark = new SparkRenderer({ renderer, preBlurAmount: 0.22, blurAmount: 0 });
+          spark.frustumCulled = false;
+          scene.add(spark);
+          sparkObj = spark;
+        }
 
+        if (params.portrait) portraitLight = createPortraitLight(dyno, params.portrait);
         const splat = new SplatMesh({
           url: HEAD_PLY_URL,
+          objectModifier: portraitLight?.modifier,
           onLoad: async () => {
             if (disposed) return;
+            if (params.tint) splat.recolor.copy(params.tint);
             ready = true;
             applyVisibility();
             syncTransform();
@@ -855,6 +876,10 @@ export function createHybrid3dgsHead(params: {
     update: (expr?: HybridExpressionInput) => {
       syncTransform();
       applyExpressionsAndHair(expr);
+      if (portraitLight && headHost.visible) {
+        portraitLight.update(headHost, tipWind);
+        splatObj?.updateVersion();
+      }
     },
     setEnabled: (next: boolean) => {
       enabled = next;

@@ -1,9 +1,13 @@
+import { createVeilStage } from "./veilStage";
+import type { VeilPortrait } from "./veilPortrait";
+import { createStageSplats } from "./stageSplats";
 import * as THREE from "three";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
 import { OutputPass } from "three/addons/postprocessing/OutputPass.js";
+import { FXAAPass } from "three/addons/postprocessing/FXAAPass.js";
 import { createVoidStage } from "./voidStage";
 import type { TrackSection } from "./show";
 import { createConcertLights } from "./concertLights";
@@ -27,7 +31,15 @@ export function createStageScene(host: HTMLDivElement, deck: number) {
   scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
   scene.environmentIntensity = 0.18;
 
-  const updateVoid = createVoidStage(scene, deck);
+  const splats = createStageSplats(scene, renderer);
+  const isVeil = new URLSearchParams(location.search).get("bg") === "veil";
+  const stage = isVeil ? createVeilStage(scene, deck, camera, splats.loadSpark, renderer) : createVoidStage(scene, deck);
+  if ("shell" in stage) void splats.loadRoom(stage.shell);
+  if (isVeil) {
+    scene.fog = null;
+    // Keep the head sorted for the main camera during the floor reflection pass.
+    camera.layers.enable(1);
+  }
 
   // ライト
   scene.add(new THREE.HemisphereLight(0x9fc6ff, 0x05060a, 0.4));
@@ -67,7 +79,22 @@ export function createStageScene(host: HTMLDivElement, deck: number) {
   front.target.position.set(0, 1.15, 0);
   scene.add(front, front.target);
 
-  const concert = createConcertLights(scene, deck);
+  const concert = isVeil ? null : createConcertLights(scene, deck);
+  const cue = "cue" in stage ? stage.cue : undefined;
+  let portrait: VeilPortrait | undefined;
+  if (isVeil) {
+    rimLight.color.setHex(0xff8645);
+    rimLight.intensity = 4.8;
+    rimLight.position.set(-3, 1.9, -2);
+    scene.environmentIntensity = .32;
+    const edge = new THREE.DirectionalLight(0xff6437, 3.1);
+    edge.position.set(4, 1, -2.5);
+    scene.add(edge);
+    if (cue) portrait = { camera, key, rim: rimLight, edge, wind: cue.wind };
+    spotB.color.setHex(0xff4926);
+    spotA.color.setHex(0xffdbc9);
+    key.color.setHex(0xffece0);
+  }
   // 接地影
   const shadowCanvas = document.createElement("canvas");
   shadowCanvas.width = 128;
@@ -94,12 +121,20 @@ export function createStageScene(host: HTMLDivElement, deck: number) {
   const composer = new EffectComposer(renderer);
   composer.addPass(new RenderPass(scene, camera));
   const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.3, 0.5, 1.02);
+  if (isVeil) bloom.strength = 0.025;
   composer.addPass(bloom);
-  composer.addPass(new OutputPass());
+  const output = new OutputPass();
+  composer.addPass(output);
+  const fxaa = portrait ? new FXAAPass() : null;
+  if (fxaa) composer.addPass(fxaa);
 
 
   function disposeScene() {
+    if ("dispose" in stage) stage.dispose();
+    splats.dispose();
     bloom.dispose();
+    fxaa?.dispose();
+    output.dispose();
     key.shadow.dispose();
     scene.environment?.dispose();
     composer.dispose();
@@ -121,10 +156,16 @@ export function createStageScene(host: HTMLDivElement, deck: number) {
     renderer.domElement.remove();
   }
 
-  return { scene, camera, renderer, composer, contactShadow, disposeScene,
+  return { isVeil, portrait, scene, camera, renderer, composer, loadSpark: splats.loadSpark, contactShadow, disposeScene,
     updateLights(dt: number, section: TrackSection | null, beat: number, pulse: number, reduced: boolean) {
-      updateVoid(dt, section?.id ?? null, pulse, reduced);
-      concert(dt, section, beat, pulse, reduced);
+      stage.update(dt, section?.id ?? null, pulse, reduced);
+      if (portrait && cue) {
+        const light = cue.glow.value - 1;
+        key.intensity = 1.04 + .35 * light;
+        rimLight.intensity = 4.8 + 3.8 * light;
+        portrait.edge.intensity = 3.1 + 3.3 * light;
+      }
+      concert?.(dt, section, beat, pulse, reduced);
       spotA.intensity = 44 + (reduced ? 0 : pulse * 15);
       spotB.intensity = 32 + (reduced ? 0 : pulse * 12);
     },

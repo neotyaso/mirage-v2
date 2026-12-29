@@ -63,6 +63,7 @@ export function updateStageCamera(
     reduceMotion: boolean;
     baseRadius: number;
     introEase: number;
+    isVeil?: boolean;
     pulse: number;
     targetX: number;
     targetY: number;
@@ -115,6 +116,16 @@ export function updateStageCamera(
   } else {
     switch (state.shot) {
       case "dolly_in":
+        if (params.isVeil) {
+          // Start in the opening between the curtains. Ease closer without
+          // losing the feet or the floor reflection before the first cut.
+          angle = s * .12 * smoothU;
+          radius = baseRadius * (1.07 - .13 * smoothU) + introOffset * .42;
+          camY = .94 + .11 * smoothU;
+          lookY = 1.12 + .04 * smoothU;
+          fov = 36 - smoothU;
+          break;
+        }
         // 正面やや斜めからグッと寄ってくる（サビ定番のドリーイン）
         angle = s * (0.28 - smoothU * 0.22);
         radius = baseRadius * (1.12 - smoothU * 0.42);
@@ -167,6 +178,25 @@ export function updateStageCamera(
     }
     // ビートの頭でほんの少しだけ躍動感（ハンドヘルド感）を乗せる
     radius -= pulse * 0.06;
+  }
+
+  if (params.isVeil && !dancing && mode !== "talk") {
+    // Lower the horizon to keep the silk behind the shoulders in full shots.
+    camY = .94;
+    lookY = 1.12;
+    radius = baseRadius * 1.07 + introOffset * .42;
+  }
+  if (params.isVeil && camera.aspect < .8 && mode !== "talk") {
+    // Leave room for extended arms in the full shots. In the portrait
+    // close-up, place the eyes in the upper third rather than mid-frame.
+    const portrait = 1 - THREE.MathUtils.smoothstep(camera.aspect, .48, .8);
+    const close = state.shot === "closeup_pan";
+    const wide = state.shot === "wide_pull";
+    const width = wide ? 1.95 + .26 * smoothU : 1.69;
+    const safeRadius = width / (2 * Math.tan(THREE.MathUtils.degToRad(fov) * .5) * camera.aspect);
+    const distance = close ? radius : Math.max(safeRadius, radius * (wide ? .76 : .84));
+    radius = THREE.MathUtils.lerp(radius, distance, portrait);
+    lookY = THREE.MathUtils.lerp(lookY, close ? 1.095 : .98, portrait);
   }
 
   const desiredPos = new THREE.Vector3(

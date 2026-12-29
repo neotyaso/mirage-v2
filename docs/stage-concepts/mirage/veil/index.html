@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VEIL | MIRAGE　ステージ比較</title>
+<style>
+  * { box-sizing: border-box }
+  body { background: #130c0c; color: #fff3e7; margin: auto; padding: 4vh 4vw 7vh; max-width: 1520px; font: 15px/1.75 system-ui, sans-serif }
+  header, footer, nav, .caption { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; align-items: center }
+  header { margin-bottom: 20px; align-items: end }
+  small { color: #e5a787; font: 12px/1.6 ui-monospace, monospace; letter-spacing: .16em }
+  h1 { font: normal clamp(50px,6vw,88px)/1 Georgia,serif; letter-spacing: .08em; margin: 5px 0 0 }
+  h2 { font-size: 19px; font-weight: 500; letter-spacing: .04em; margin: 0 0 .7em }
+  button, a { color: inherit; font: inherit; text-underline-offset: .3em }
+  button { background: none; border: 1px solid #815b50; padding: .45em 1em; border-radius: 2em; cursor: pointer }
+  button[aria-pressed=true] { background: #ffe1c8; border-color: #ffe1c8; color: #371510 }
+  button:hover { border-color: #ffe1c8 }
+  button:focus-visible, a:focus-visible { outline: 2px solid #ff9959; outline-offset: 4px }
+  figure { position: relative; margin: 0; --split: 28%; user-select: none; overflow: hidden; background: #270b0c }
+  img, video { display: block; width: 100% }
+  figure img { aspect-ratio: 1671 / 941; object-fit: cover }
+  #right { position: absolute; inset: 0; clip-path: inset(0 0 0 var(--split)) }
+  .bar { position: absolute; left: var(--split); inset-block: 0; width: 1px; background: #fff5ec; pointer-events: none }
+  .bar::after { content: '‹  ›'; white-space: pre; position: absolute; top: 50%; transform: translate(-50%,-50%); font: 24px/40px Georgia,serif; width: 40px; text-align: center; color: #381105; background: #fff5ec; border-radius: 50% }
+  figure:focus-within { outline: 2px solid #ff9959; outline-offset: 4px }
+  input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: ew-resize; touch-action: pan-y }
+  .caption { margin-top: .7em; font-size: 14px; gap: 5px }
+  p { margin: .7em 0; color: #d7bcb1; max-width: 76ch }
+  section { display: grid; grid-template-columns: minmax(0,1fr) 20%; gap: 3%; margin: 2em 0; border-top: 1px solid #583632; padding-top: 2em }
+  video { aspect-ratio: 16/9; background: #0c0504 }
+  .stills { grid-template-columns: 1fr 1fr }
+  #note { max-width: none }
+  .hint { font-size: .89em; color: #bd9e92; max-width: none }
+  footer { border-top: 1px solid #583632; padding-top: 1.5em }
+  @media(max-width: 680px) {
+    nav { gap: 6px }
+    .bar::after { width: 32px; font: 19px/32px Georgia,serif }
+    body { font-size: 13px }
+    button { padding: .55em .77em }
+    section, .stills { grid-template-columns: 1fr; gap: 20px }
+    .vertical { width: auto; max-width: 100%; max-height: 70vh; margin: 0 auto }
+  }
+  @media(max-width: 360px) {
+    nav { width: 100%; display: grid; grid-template-columns: 1fr 1fr }
+  }
+</style>
+<header>
+  <div><small>MIRAGE　 /　 STAGE 02</small><h1>VEIL</h1></div>
+  <nav aria-label="比較する画像">
+    <button data-source="../veil.png" data-result="opening.jpg" aria-pressed="true">原案と比較</button>
+    <button data-source="procedural.jpg" data-result="curtains.jpg" aria-pressed="false">前の幕</button>
+    <button data-source="classic.jpg" data-result="curtains.jpg" aria-pressed="false">初期版</button>
+    <button id="full" aria-pressed="false">実装のみ</button>
+  </nav>
+</header>
+<main>
+  <figure>
+    <img id="left" src="../veil.png" alt="VEILの原案">
+    <img id="right" src="opening.jpg" alt="開演時のMIRAGEと風を受ける朱色の幕">
+    <div class="bar" aria-hidden="true"></div>
+    <input type="range" min="0" max="100" value="28" aria-label="比較位置">
+  </figure>
+  <div class="caption"><a id="source" href="../veil.png">原案</a><a id="result" href="opening.jpg">開演　/　WebGL</a></div>
+  <p id="note" aria-live="polite"></p>
+  <p class="hint">境界線はドラッグ、またはTabと左右キーで移動できます。画像名を押すと原寸で開きます。</p>
+  <section>
+    <div>
+      <h2>開演からドロップまで</h2>
+      <video controls muted loop playsinline preload="metadata" poster="opening.jpg" src="stage.mp4" aria-label="VEIL のリアルタイム描画を収録した無音映像"></video>
+      <p><a href="stage.mp4">約22秒の無音映像</a>。カメラが顔へ寄り、再び全身に戻ります。幕が開くと床に映る光の幅も変わります。</p>
+    </div>
+    <div>
+      <h2>縦画面</h2>
+      <a href="portrait.jpg"><img class="vertical" src="portrait.jpg" alt="390×844の縦画面で両腕を広げたMIRAGE"></a>
+    </div>
+  </section>
+  <section class="stills">
+    <div>
+      <h2>髪と表情</h2>
+      <a href="closeup.jpg"><img src="closeup.jpg" alt="3DGSの頭部と黒い衣装に当たる舞台照明"></a>
+      <p>幕の揺れに合わせて毛先に風を送り、顔と衣装に同じ方向から光を当てています。</p>
+    </div>
+    <div>
+      <h2>横から見た幕</h2>
+      <a href="side.jpg"><img src="side.jpg" alt="斜めから撮ったステージと幾重にも重なる幕"></a>
+      <p>正面に15枚、左右に各3枚。カメラが回ると、光が透ける位置も変わります。</p>
+    </div>
+  </section>
+</main>
+<footer><a href="http://localhost:3000/dance?bg=veil">開発サーバーで VEIL を開く</a><a href="../cloth/index.html">旧版のメッシュと3DGSの比較</a></footer>
+<script>
+  const range = document.querySelector("input");
+  const left = document.querySelector("#left");
+  const right = document.querySelector("#right");
+  const result = document.querySelector("#result");
+  const source = document.querySelector("#source");
+  const full = document.querySelector("#full");
+  const choices = [...document.querySelectorAll("[data-source]")];
+  let selected = choices[0];
+  function render() {
+    const single = range.value === "0";
+    document.querySelector("figure").style.setProperty("--split", range.value + "%");
+    document.querySelector(".bar").hidden = single || range.value === "100";
+    choices.forEach(button => button.setAttribute("aria-pressed", String(!single && button === selected)));
+    full.setAttribute("aria-pressed", String(single));
+    source.style.visibility = single ? "hidden" : "visible";
+    range.setAttribute("aria-valuetext", source.textContent + " " + range.value + "%、今回の実装 " + (100 - range.value) + "%");
+  }
+  function select(button) {
+    selected = button;
+    left.src = source.href = button.dataset.source;
+    const opening = button.dataset.result === "opening.jpg";
+    right.src = result.href = button.dataset.result;
+    source.textContent = opening ? "原案" : button.textContent;
+    left.alt = source.textContent + "のステージ";
+    right.alt = opening ? "開演時のMIRAGEと風を受ける朱色の幕" : "ダンス開始後の正面カメラ";
+    result.textContent = opening ? "開演　/　WebGL" : "正面　/　WebGL";
+    document.querySelector("#note").textContent = opening
+      ? "原案と、開演から約0.8秒後の実画面。風を受ける幕と髪、片脚で立つポーズを3Dで再現しました。"
+      : (button.dataset.source === "classic.jpg"
+        ? "初期版の赤い帯から、重なりと奥行きのある薄絹の幕へ。"
+        : "前の幕に、Blenderで計算した布の揺れや織り目の光沢、幕が落とす影を加えました。")
+        + "どちらも正面固定で再生約2秒後に撮影しています。別々の再生のため動きには差があります。";
+    range.value = range.defaultValue;
+    render();
+  }
+  choices.forEach(button => button.onclick = () => select(button));
+  full.onclick = () => { range.value = "0"; render(); };
+  range.oninput = render;
+  select(selected);
+</script>
+</html>

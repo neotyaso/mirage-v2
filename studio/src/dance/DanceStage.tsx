@@ -1,14 +1,22 @@
 "use client";
 
+import { useSyncExternalStore } from "react";
 import { useDanceSession } from "./useDanceSession";
 import { StageControls, VisionMonitor, MotionRequest } from "./StageControls";
 
+// Stage changes reload the renderer. Keep server markup stable until hydration.
+const subscribe = () => () => {};
+const readStage = () => new URLSearchParams(location.search).get("bg") === "veil";
+
 export function DanceStage() {
+  const veil = useSyncExternalStore(subscribe, readStage, () => false);
+  const name = veil ? "VEIL" : "VOID";
+  const number = veil ? "02" : "01";
   const { hostRef, started, cinema, setCinema, controls, vision, request,
     show, clipLabel, mcCaption, startSession } = useDanceSession();
 
   return (
-    <div className={`dj ${started ? "is-started" : ""} ${cinema ? "is-cinema" : ""}`}>
+    <div data-stage={name} className={`dj ${started ? "is-started" : ""} ${cinema ? "is-cinema" : ""}`}>
       <div className="dj-canvas" ref={hostRef} />
 
       {cinema && (
@@ -16,7 +24,7 @@ export function DanceStage() {
           CONTROLS
         </button>
       )}
-      <StageControls controls={controls} vision={vision} />
+      <StageControls stageLabel={name + "　/　" + number} controls={controls} vision={vision} />
 
       <aside className="dj-readout" aria-live="polite">
         <span className="dj-readout-label">NOW / {clipLabel}</span>
@@ -38,17 +46,15 @@ export function DanceStage() {
 
       <div className={`dj-start ${started ? "is-hidden" : ""}`}>
         <div className="dj-start-inner">
-          <p className="dj-kicker">STAGE 01　 /　 VOID</p>
+          <p className="dj-kicker">STAGE {number}　 /　 {name}</p>
           <h1>
             MIRAGE
-            <span>LIVE PERFORMANCE</span>
           </h1>
-          <p className="dj-start-copy">DANCE ELECTRO　 /　 120 BPM</p>
-          <div className="dj-entry">
-            <button onClick={() => startSession(true)}>▶　WATCH VOID</button>
+          <div className="dj-entry mt-4">
+            <button onClick={() => startSession(true)}>▶　WATCH {name}</button>
             <button onClick={() => startSession(false)}>START SESSION</button>
           </div>
-          <small>音楽が流れます。WATCH VOID はマイク不要、START SESSION は音声対話を開始します。</small>
+          <small>音楽が流れます。WATCH {name} はマイク不要、START SESSION は音声対話を開始します。</small>
         </div>
       </div>
     </div>

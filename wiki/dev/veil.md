@@ -1,0 +1,92 @@
+# VEIL — 朱の絹
+
+[原案](../../docs/stage-concepts/mirage/veil.png)・[開演](../../docs/stage-concepts/mirage/veil/opening.jpg)・[寄り](../../docs/stage-concepts/mirage/veil/closeup.jpg)・[斜め](../../docs/stage-concepts/mirage/veil/side.jpg)・[縦画面](../../docs/stage-concepts/mirage/veil/portrait.jpg)・[無音動画](../../docs/stage-concepts/mirage/veil/stage.mp4)・[比較ページ](../../docs/stage-concepts/mirage/veil/index.html)
+
+開発サーバーの [VEIL](http://localhost:3000/dance?bg=veil) で WATCH VEIL を選択する。マイクは不要。通常の `/dance` は VOID を維持。比較ページはローカルのブラウザで開く。
+
+| URL | 表示内容 |
+|---|---|
+| `/dance?bg=veil` | 新版。正面15枚と左右各3枚の半透明メッシュを使う |
+| `/dance?bg=veil&cloth=classic` | 旧版の17枚。横長の帯を主体にした構成 |
+| `/dance?bg=veil&cloth=mesh` | 旧版の右手前1枚に3姿勢の補間を適用 |
+| `/dance?bg=veil&cloth=gs` / `&cloth=dense` | 同じ1枚を動的3DGSに置き換える比較用モード |
+
+## 描画と判断
+
+- [旧版](../../docs/stage-concepts/mirage/veil/classic.jpg)では、太い赤い帯が同じ方向に曲がり、反射とつながって液体のように見えた。新版では、上から垂れる幕、裾が風に持ち上がる幕、裏返って光を受ける幕に役割を分ける。原案は構図の参考に使い、実行時は読み込まない。
+- [veilCurtains.ts](../../studio/src/dance/veilCurtains.ts) は正面16:9の構図に合わせ、幕の両端を別々の3次ベジェ曲線で指定する。初期化時に奥行きのあるメッシュを作り、横からのカットと床の反射でも同じ形を使う。ほつれた糸5本は1メッシュにまとめた。
+- [veilWeave.ts](../../studio/src/dance/veilWeave.ts) は256×256の2枚に、法線のXY、粗さ、厚み、染め色、糸の主方向を格納する。約3,800本の短い繊維を含む。[veilSilk.ts](../../studio/src/dance/veilSilk.ts) では [organza.webp](../../studio/public/textures/veil/organza.webp) の濃淡を重ねる。奥の幕は色ごとに透過光を減衰させ、手前の2枚にはワールド空間の細長い光と視線に応じた異方性の光沢を足す。
+- [veilLight.ts](../../studio/src/dance/veilLight.ts) は光源側から見た幕の密度を奥行き4層、384×208に集約して透過影を近似する。[veilFocus.ts](../../studio/src/dance/veilFocus.ts) は奥の幕だけを別に描き、画角に応じた5点のぼかしと光の筋を加える。顔・前景の糸・鏡面にはぼかした背景を使わない。
+- [veilStage.ts](../../studio/src/dance/veilStage.ts) はドロップで幕を開く。減動設定では布の時計を止めて拍の強調を抑える。[camera.ts](../../studio/src/dance/camera.ts) は冒頭6.5秒を正面の全身から始め、ゆっくり近づく。縦画面の全身カットでは腕のために横幅1.69m以上を確保する。
+- [veilLacquer.ts](../../studio/src/dance/veilLacquer.ts) は奥行き2.7mの位置に舞台の後縁を置き、その奥を42cm下げた。768×432の平面反射で靴の周りを鮮明にし、離れると縦にぼかし、横方向の擦れを加える。描画順の競合を避けるため、3DGS頭部は反射の対象外。
+- [veilResolution.ts](../../studio/src/dance/veilResolution.ts) はモデル読み込み後に0.65秒待ち、描画間隔を1.5秒ずつ測る。毎秒48回未満で内部の総画素数を1920×1200、1600×1000、1280×800相当へ段階的に下げる。間隔の95%以上が33.3±1msで毎秒28回以上なら安定した30Hzとみなし、画質を保つ。等倍未満への変更や2段目以降は原則2区間連続の低速を条件とし、毎秒28回未満なら1区間で下げる。等倍未満で毎秒57回以上または安定した30Hzが4区間続いたら、一度だけ等倍を上限に1段戻す。画面サイズ変更で再評価する。
+
+## 布の動きを再現する
+
+リポジトリ直下で次のコマンドを実行すると [sail.vat](../../studio/public/textures/veil/sail.vat) を上書きする。通常の閲覧とビルドでは同梱データを使う。試走だけなら末尾に `-- --probe` を付ける。
+
+```sh
+blender -b --factory-startup --python-exit-code 1 -P studio/scripts/bakeVeilCloth.py
+```
+
+1. [bakeVeilCloth.py](../../studio/scripts/bakeVeilCloth.py) で48×80頂点のひだ付きの布1枚を上辺で固定し、重力、風、曲げ、床との衝突、自己衝突を計算する。24fpsで300フレーム。最初の72フレームを捨て、36フレームを5次曲線で重ねて192フレーム、8秒のループにする。
+2. 行ごとの平均的な傾きを引き、各頂点の変位XYZをRGB、横糸の圧縮量をAに量子化する。頂点アニメーションテクスチャ（VAT）はVSL1形式で28バイトのヘッダーと768×960のRGBA8、計2,949,148バイト。
+3. [veilMotion.ts](../../studio/src/dance/veilMotion.ts) は読み込み時にサイズと変位範囲を検査する。GPUで隣接フレームを線形補間し、約0.67秒かけて動きを混ぜる。取得失敗や不正データでは数式による揺れを続ける。減動時は即座に静止姿勢を採用する。
+4. 右手前の Right sail、上部の Turnover、左の Left sweep など正面8枚で同じデータを共有し、角度・遅延・強さを変える。ほかの幕と裾の接地はシェーダーで補う。幕全体の相互衝突は未計算。透明な幕は奥行き順を固定しているので、極端な斜め視点では交差が見える場合がある。
+
+## 衣装と接地
+
+- [veilOpening.ts](../../studio/src/dance/veilOpening.ts) は原案の開演ポーズを関節の回転に置き換え、既存のMixamo変換で再生する。標準MIRAGEの読み込みが間に合えば、開演から1.03秒まで保ち、1.88秒で曲と同期したアクションに移る。ダンスの再生時計は止めない。
+- [veilCostume.ts](../../studio/src/dance/veilCostume.ts) はGLBを読み込んだ後、左右の腕が反対側の袖を引く影響を除いて腰・裾の重みを整える。リブ、革、二つのバックルを描き、手袋と袖の継ぎ目を同じ骨格に追従するカフスで覆う。元のGLB、PLY、ダンスデータは維持する。
+- [3DGS頭部](face-morphs.md) はVEILで襟を残し、首の下端を最大12mm延長する。標準の幕では顔と衣装で照明の向きをそろえ、布の動きに連動した風を毛先に加える。学習済みの表情差分とステージの風・照明は別の処理。
+- [veilContact.ts](../../studio/src/dance/veilContact.ts) は左右のかかと・つま先付近から靴底の最低点を求め、接地影を別々に描く。MIRAGEの親ボーンの縮尺とクリップの腰の単位が異なるため、腰の高さと脚の伸びから浮き上がり量を残す。補正は身体全体の上下移動で、両脚を別々に解くIKは使わない。生成・学習ストリームには適用しない。
+
+## 検証 2026-12-29
+
+- [開演](../../docs/stage-concepts/mirage/veil/opening.jpg)は再生約0.81秒、[縦画面](../../docs/stage-concepts/mirage/veil/portrait.jpg)は約0.83秒。横画面は3342×1882、縦画面は780×1688。どちらもDPR 2で撮影し、描画キャンバスと画像の寸法が一致することを確認した。
+- ローカルChromeの空タブで90フレーム測定したところ、毎秒30.00回だった。開発版の自動カメラ、1440×900、DPR 2で、改修前は6.5秒後に1280×800まで画質が下がった。改修後は21.5秒後も2880×1800を維持した。改修前後ともに描画を発行したコールバックは約30回/秒、間隔の95パーセンタイルは33.4ms。計測にはスクリーンショット取得を含む。GPUの完了時間とスマホ実機の性能は未測定。
+- [画質制御のテスト](../../studio/scripts/testVeilStage.ts) は30Hzで等間隔の入力と、約16.7msと50msを交互に繰り返す入力を比較する。同じ平均30回/秒でも後者では解像度を落とし、回復後の余分な低下を防ぐ。30Hzの判定はフレーム間隔からの推定で、端末側の制限と描画負荷による均一な30Hzは区別できない。
+- [比較ページ](../../docs/stage-concepts/mirage/veil/index.html) は幅320・390・768・1280pxで原案、前の幕、初期版、今回の実装のみの表示、矢印キー、画像リンク、動画再生、横へのはみ出しを確認した。境界線の初期位置を28%に移し、指先を隠さないようにした。
+
+## 検証 2026-12-28
+
+- `pnpm --dir studio test:veil` で旧版の33姿勢、幕の配置、縦3比率と6カット、画質制御、リソース解放、データ破損・取得失敗・中断、実モデルの衣装と接地を確認した。
+- [布のテスト](../../studio/scripts/testVeilMotion.ts) で固定端と全192フレームを検査。ループの継ぎ目の頂点移動量の二乗平均平方根は12.45mm、通常のフレーム間で最大13.12mm。各幕への変形を加える前の布1枚の値。
+- [人物のテスト](../../studio/scripts/testVeilArtist.mjs) はGLBの衣装76,374頂点の重みと、靴底2,669頂点を検査。4種類のダンスクリップから20Hzで計1,090姿勢を抽出した。低い方の靴底が床から±5mm以内の姿勢は補正を無効にすると12、補正後は1,084。全体の範囲は−1.52〜+35.14mm。開演姿勢の左かかとは+0.78mm、左つま先は+0.00mm、右足は+136.83mm。
+- ローカルChromeで本番ビルドの正面、自動、390×844の縦画面、布データ遮断、減動設定の切り替え、3DGS頭部のオン・オフ、VOIDを確認。鑑賞時のカメラ・マイク取得要求は0回。GPU転送を監視する際は `texImage2D` と `texSubImage2D` の両方を調べる。後者を見落とすと正常に再生されていても未転送と誤判定する。
+- 正面固定の[前の幕](../../docs/stage-concepts/mirage/veil/procedural.jpg)と[今回の幕](../../docs/stage-concepts/mirage/veil/curtains.jpg)は再生約2.05秒、[寄り](../../docs/stage-concepts/mirage/veil/closeup.jpg)と[斜め](../../docs/stage-concepts/mirage/veil/side.jpg)は自動カメラの約9.75秒、約19.2秒。いずれも1671×941、DPR 1。自動カメラの6カットでは各撮影区間の requestAnimationFrame が約58〜60回/秒だった。
+- [無音動画](../../docs/stage-concepts/mirage/veil/stage.mp4)はWebGLキャンバスを1600×900、30fpsで録画した約22秒間（H.264、667フレーム）。開演から寄りへ進み、約13秒で正面固定を選択した。音声トラックは含まない。
+
+## 検証 2026-12-26
+
+### 12月26日時点の幕
+
+- ローカル Chrome の自動カメラで横画面の6カットと縦画面を確認。比較画像は新旧それぞれ正面固定、1671×941、DPR 1、再生約2.05秒で撮影。別々に再生したため、ポーズと布の揺れにはわずかな差がある。
+- 最終撮影では 1280×720 の自動カメラ、1671×941 の正面固定、390×844 の縦画面で requestAnimationFrame が各区間約60回/秒。調整中の 1671×941 ではドロップ中の短い区間（約0.6秒）で約46回/秒まで低下した。これはブラウザのコールバック頻度で、GPU の完了フレーム数やスマホ実機の性能は未計測。開発・本番ビルドともに favicon.ico の404が残る。
+- 比較ページは幅1280pxと390pxで原案への切り替え、境界線、新版の全幅表示と動画再生を検証。動画は WebGL キャンバスを曲の開始約13秒後から撮った約11秒間。1600×900、30fps、映像のみ。
+- `studio` から `node --import tsx scripts/testVeilStage.ts` を実行する。[テスト](../../studio/scripts/testVeilStage.ts)は頂点の有限性、中央の光と左右の重なり、冒頭の全身構図、減動時のカメラを確認する。光線の交差判定は風を加える前の形状で行う。
+- 型チェック、変更対象の ESLint、`npm test`、布の2テスト、`npm run build` が成功。本番ビルドをローカルで起動し、新旧の正面画像と新版の縦画面を撮影した。今回はサンドボックスで発生した CSS 処理用ポートの権限エラーが通常環境でも再現し、`studio/.next/cache/turbopack` を退避して再ビルドすると解消した。
+
+### 旧版
+
+[初版](../../docs/stage-concepts/mirage/veil-webgl.jpg)・[1080p](../../docs/stage-concepts/mirage/veil-webgl-v2.jpg)・[縦画面](../../docs/stage-concepts/mirage/veil-webgl-portrait.jpg)
+
+Chrome ヘッドレスのローカル開発環境。正面固定で 1920×1080（イントロ）と 390×844（ドロップ）、DPR 1。各約3秒の requestAnimationFrame は平均約60回/秒。ブラウザのコールバック頻度であり、GPU の描画完了数やスマホ実機の性能は未計測。自動カメラの斜め視点も途中版で確認。型チェック、変更対象の ESLint、npm test を実施。
+
+## 素材生成
+
+Codex 内蔵 GPT Image で生地のみ生成し、cwebp -q 92 で変換。生成プロンプトを以下に記す。
+
+Create a production texture map for a translucent silk stage drape. One very wide landscape 16:9 full bleed macro photographic textile scan, orthographic. Entire frame is covered in rich crimson vermilion translucent silk organza, viewed straight on against even backlight, revealing the irregular fine interwoven threads and long slubs. Flowing organic shallow creases along the horizontal warp from left to right, subtly twisting, fanning out and converging into narrow pinches, scattered micro wrinkles, with a few exquisite deep garnet folds and delicate orange glints. Mostly midtone scarlet, soft light transmission, visible grain. No edge of cloth, no background, no silhouettes, no objects, no words, no white highlights, no vertical drapery, no plastic, no regular stripes.
+
+## 右手前の布を動かす比較実験（2026-12-26）
+
+[顔の表情](face-morphs.md)と同様に同じ要素の対応を保つ。メッシュ、標準3DGS、高密度3DGSを同じ曲面で比較する。顔は学習済みモデルから差分を抽出した。布は風と距離制約を使った独自の簡易シミュレーションから3姿勢を計算し、各点を規則的に配置した。実写学習、ニューラル4DGS、自己衝突は使っていない。
+
+- [比較スライダー](../../docs/stage-concepts/mirage/cloth/index.html) はローカルで開く。旧版を使う比較用の3モードでは `&pose=0`、`&pose=0.5`、`&pose=1` で布の開き具合を固定できる。省略時は曲のドロップに追従。
+- リポジトリ直下で `node studio/scripts/bakeVeil.mjs` を実行すると 97×21 頂点×3姿勢の [poses.bin](../../studio/public/textures/veil/poses.bin) を再生成する。97,776バイト。[GPU の曲面計算](../../studio/src/dance/veilSurface.ts) は3姿勢を通る二次補間のあと細かい揺れと裾の処理を加える。床は全モードで同じメッシュを反射する。
+- [SplattingAvatar](https://openaccess.thecvf.com/content/CVPR2024/papers/Shao_SplattingAvatar_Realistic_Real-Time_Human_Avatars_with_Mesh-Embedded_Gaussian_Splatting_CVPR_2024_paper.pdf) と [Mesh-Driven 3D Gaussian Splat Manipulation](https://media.idlab.ugent.be/tethered-splatting-i3d) の表面との対応、[GradRig プレプリント](https://arxiv.org/abs/2609.05127) の伸縮時の穴の問題を参考にした。[CLOTH-HUGS プレプリント](https://arxiv.org/abs/2604.15875) は人物と衣服の分離を扱う。各手法の再現実験ではない。
+- [Spark Dyno](https://sparkjs.dev/docs/dyno-overview/) の objectModifier を使った[実装](../../studio/src/dance/veilSplats.ts)。各点のUVを固定し、局所的な二方向の差分から楕円体の向きと広がりを計算。Spark に渡す前に線形RGBをsRGBに変換し、折り目の黒つぶれを軽減した。
+- ローカル Chrome、1280×720、DPR 1、正面固定、イントロで別々に撮影。WebGL のインスタンス描画数はメッシュ版の頭部52,045、標準版88,909、高密度版199,501。布はそれぞれ0、36,864、147,456点。各3秒の requestAnimationFrame は約60回/秒。GPU時間、スマホ実機、長時間の性能は未測定。favicon.ico は404。
+- `node studio/scripts/testVeil.mjs` は固定端、移動端、数値、サイズ、縦横の隣接点の距離を33姿勢で確認。元の3姿勢の制約の最大伸び11.9%、補間した縦横辺の最大伸び14.5%。GPU側の微細な揺れと裾処理はこの値に含まない。
+- 高密度版は標準版より縁が滑らかだが、織り目はメッシュ版が明瞭。Spark は顔と布をまとめて描画するため、他の半透明メッシュとの前後関係は厳密に解決していない。全布への適用は保留。

@@ -46,3 +46,7 @@ character/lhmpp_views/
 character/lhmpp_views_*/
 studio/public/models/mirage/mirage_exavatar_neutral.ply
 studio/public/models/mirage/mirage_hybrid_fullbody.ply
+
+# Local multi-view captures and unpublished splat exports
+/captures/
+/studio/public/models/void/capture.ply

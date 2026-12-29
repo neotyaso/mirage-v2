@@ -7,6 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
+    "test:veil": "node scripts/testVeil.mjs && node --import tsx scripts/testVeilStage.ts && node --import tsx scripts/testVeilMotion.ts && node scripts/testVeilArtist.mjs",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
     "db:push": "drizzle-kit push",

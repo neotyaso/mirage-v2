@@ -1,0 +1,103 @@
+import * as THREE from "three";
+
+export type VeilPortrait = {
+  camera: THREE.Camera;
+  key: THREE.DirectionalLight;
+  rim: THREE.DirectionalLight;
+  edge: THREE.DirectionalLight;
+  wind: THREE.Vector3;
+};
+
+// The PLY contains appearance, not measured surface normals or albedo.
+// Orient the short axis of each flattened Gaussian consistently, using
+// the head envelope to suppress flicker on hair and round splats.
+const program = `
+Gsplat veilPortrait(Gsplat s, vec3 key, vec3 rim, vec3 side, vec3 eye, vec3 power, vec3 wind) {
+  if (!isGsplatActive(s.flags)) return s;
+  // The expression file protects a hard box around the face. Use a smooth,
+  // spatial falloff for the additional fan so that the inner bob follows.
+  vec2 radial = s.center.xz + vec2(0., .015);
+  float lower = 1. - smoothstep(.015, .07, s.center.y);
+  float cheek = smoothstep(.056 - .016 * lower, .077 - .016 * lower, abs(s.center.x));
+  cheek *= 1. - smoothstep(.033, .068, s.center.z);
+  float nape = 1. - smoothstep(-.06, -.026, s.center.z);
+  float region = max(cheek, nape) * smoothstep(.043, .068, length(radial));
+  float dark = 1. - smoothstep(.2, .49, s.rgba.r);
+  float tip = pow(clamp((.184 - s.center.y) / .188, 0., 1.), 1.49);
+  float away = dot(radial, wind.xz) / max(.00001, length(radial) * length(wind.xz));
+  float outward = smoothstep(-.45, .67, away);
+  float free = region * tip * dark * (.25 + .75 * outward);
+  // Follow the same locks each frame, even as the performer turns.
+  float strand = 1. + .16 * sin(310. * radial.y + 26. * radial.x)
+                    + .09 * sin(553. * radial.y);
+  s.center += wind * free * strand;
+  // Tilt the long axes with the bend, keeping strands continuous in profile.
+  vec4 bend = normalize(vec4(-wind.z * 3.3 * free, 0., wind.x * 3.3 * free, 1.));
+  vec4 spin = s.quaternion;
+  s.quaternion = vec4(bend.w * spin.xyz + spin.w * bend.xyz + cross(bend.xyz, spin.xyz),
+                      bend.w * spin.w - dot(bend.xyz, spin.xyz));
+  s.rgba.a *= mix(1., smoothstep(-.019, .002, s.center.y), dark * smoothstep(.042, .058, abs(s.center.x)));
+  vec3 p = s.center - vec3(0., .112, .003);
+  vec3 rounded = normalize(p * vec3(1., .58, .94));
+  vec3 scale = s.scales;
+  vec3 axis = scale.x < min(scale.y, scale.z) ? vec3(1.,0.,0.)
+            : scale.y < scale.z ? vec3(0.,1.,0.) : vec3(0.,0.,1.);
+  vec4 q = s.quaternion;
+  axis += 2. * cross(q.xyz, cross(q.xyz, axis) + q.w * axis);
+  if (dot(axis, rounded) < 0.) axis = -axis;
+  float shortest = min(scale.x, min(scale.y, scale.z));
+  float longest = max(scale.x, max(scale.y, scale.z));
+  float confidence = 1. - smoothstep(.15, .72, shortest / max(.00001, longest));
+  vec3 n = normalize(mix(rounded, axis, .18 * confidence));
+  float edge = pow(1. - min(1., abs(dot(n, eye))), 2.);
+  float soft = smoothstep(-.46, .96, dot(n, key));
+  float amber = smoothstep(.06, .95, dot(n, rim));
+  float red = smoothstep(.03, .97, dot(n, side));
+  float hair = 1. - smoothstep(.12, .55, s.rgba.r);
+  float crown = smoothstep(.085, .21, s.center.y);
+  float collar = smoothstep(-.005, .05, s.center.y);
+  vec3 base = s.rgba.rgb * vec3(1.055, .927, .852) * (.87 + .15 * soft * power.x);
+  vec3 bounce = vec3(.34, .155, .082) * amber * power.y + vec3(.26, .078, .044) * red * power.z;
+  base += bounce * (.19 + .81 * edge) * (.56 + .44 * hair);
+  base += hair * crown * vec3(.077, .042, .033) * soft * power.x;
+  base += vec3(.16, .047, .021) * hair * free * amber * power.y;
+  s.rgba.rgb = base * mix(.78, 1., collar);
+  return s;
+}
+`;
+
+export function createPortraitLight(dyno: typeof import("@sparkjsdev/spark").dyno, rig: VeilPortrait) {
+  const key = dyno.dynoVec3(new THREE.Vector3());
+  const rim = dyno.dynoVec3(new THREE.Vector3());
+  const side = dyno.dynoVec3(new THREE.Vector3());
+  const eye = dyno.dynoVec3(new THREE.Vector3());
+  const power = dyno.dynoVec3(new THREE.Vector3(1, 1, 1));
+  const wind = dyno.dynoVec3(new THREE.Vector3());
+  const modifier = dyno.dynoBlock({ gsplat: dyno.Gsplat }, { gsplat: dyno.Gsplat }, ({ gsplat }) => {
+    return dyno.dyno({
+      inTypes: { source: dyno.Gsplat, key: "vec3", rim: "vec3", side: "vec3", eye: "vec3", power: "vec3", wind: "vec3" },
+      outTypes: { gsplat: dyno.Gsplat },
+      inputs: { source: gsplat, key, rim, side, eye, power, wind },
+      globals: () => [program],
+      statements: ({ inputs: i, outputs: o }) => [
+        `${o.gsplat} = veilPortrait(${i.source}, ${i.key}, ${i.rim}, ${i.side}, ${i.eye}, ${i.power}, ${i.wind});`,
+      ],
+    }).outputs;
+  });
+  const inverse = new THREE.Quaternion();
+  function direction(out: THREE.Vector3, light: THREE.DirectionalLight) {
+    out.subVectors(light.position, light.target.position).normalize().applyQuaternion(inverse);
+  }
+  return {
+    modifier,
+    update(head: THREE.Object3D, tipWind: THREE.Vector3) {
+      inverse.copy(head.quaternion).invert();
+      direction(key.value, rig.key);
+      direction(rim.value, rig.rim);
+      direction(side.value, rig.edge);
+      eye.value.subVectors(rig.camera.position, head.position).normalize().applyQuaternion(inverse);
+      power.value.set(rig.key.intensity, rig.rim.intensity / 4.8, rig.edge.intensity / 3.1);
+      wind.value.copy(tipWind);
+    },
+  };
+}

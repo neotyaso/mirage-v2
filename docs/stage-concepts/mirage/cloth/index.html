@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MIRAGE / VEIL — 布の描画比較</title>
+<style>
+*{box-sizing:border-box}body{margin:5vh auto;padding:0 4vw;max-width:1400px;background:#140d0e;color:#fff3ef;font:16px/1.6 system-ui}
+h1{font-size:clamp(22px,4vw,48px);letter-spacing:.05em;margin:0}
+p{color:#e3c4bc}header,footer{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+select{background:#321e1c;color:inherit;font:inherit;border:1px solid #9f6961;padding:6px}
+figure{margin:18px 0;position:relative;--cut:72%;overflow:hidden}
+img{width:100%;display:block}#overlay{position:absolute;inset:0;clip-path:inset(0 0 0 var(--cut))}
+figure:after{content:"";position:absolute;left:var(--cut);inset-block:0;border-left:2px solid white;pointer-events:none}
+input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:ew-resize}
+figure:focus-within{outline:2px solid #ff855c}a{color:#ffa987}
+</style>
+<header><h1>MIRAGE / VEIL</h1><label>右側の表示
+<select><option value="dense">3DGS · 147,456 点</option><option value="gs">3DGS · 36,864 点</option></select></label></header>
+<p>白い線を左右にドラッグするか、Tab と矢印キーで移動。右手前の朱色の布に注目してください。</p>
+<figure>
+<img src="mesh.jpg" alt="左側はメッシュ">
+<img id="overlay" src="dense.jpg" alt="右側は動的3DGS">
+<input type="range" min="0" max="100" value="72" aria-label="比較位置">
+</figure>
+<footer><strong>← メッシュ</strong><span>1280 × 720　/　Chrome 実機撮影</span><strong>動的3DGS →</strong></footer>
+<p>同じ曲のイントロを別々に撮影したため、振り付けと布の位相にわずかな差があります。点数は布のみ。床は両方式でメッシュを反射します。</p>
+<script>
+const range=document.querySelector("input");
+range.oninput=()=>document.querySelector("figure").style.setProperty("--cut",range.value+"%");
+document.querySelector("select").onchange=e=>document.querySelector("#overlay").src=e.target.value+".jpg";
+</script>
+</html>

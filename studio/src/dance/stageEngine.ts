@@ -4,6 +4,10 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { DanceAudio } from "./audio";
 import { createStageCamera, updateStageCamera } from "./camera";
 import { createStageScene } from "./stageScene";
+import { createVeilContact } from "./veilContact";
+import { dressForVeil } from "./veilCostume";
+import { createVeilOpening, VEIL_POSE_HOLD } from "./veilOpening";
+import { createVeilResolution } from "./veilResolution";
 import type { useFaceDetection } from "../hooks/useFaceDetection";
 import { mergeDanceCue, type DanceCue, type DanceMove, type DanceStyle } from "./dance";
 import { MICHELLE, ROBOT, clipForStyle as mixamoClipForStyle, loadMixamoRig, timeScaleForClip, type RootMotion } from "./mixamo";
@@ -72,7 +76,7 @@ type StageBindings = {
 export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
   const { apiRef, faceRef, geminiOutLevelRef, camFixedRef, head3dgsOnRef,
     onMode, setClipLabel, setLearnedSource, setHead3dgsOn, setHead3dgsStatus } = bindings;
-  const { scene, camera, renderer, composer, contactShadow, updateLights, disposeScene } =
+  const { isVeil, portrait, scene, camera, renderer, composer, loadSpark, contactShadow, updateLights, disposeScene } =
     createStageScene(host, PLATFORM_TOP);
   const audio = new DanceAudio();
   let pulse = 0;
@@ -269,6 +273,8 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
 
   // 既定は MIRAGE オリジナル (mirage_final.glb) / ?avatar=michelle / ?avatar=robot / ?avatar=vrm
   let hybridHead: Hybrid3dgsHeadController | null = null;
+  let alignBoots: ReturnType<typeof createVeilContact> = null;
+  let opening: ReturnType<typeof createVeilOpening> | null = null;
   const avatar = new URLSearchParams(window.location.search).get("avatar") ?? "mixamo";
   if (avatar !== "vrm") {
     const charDef = avatar === "robot" ? ROBOT : avatar === "michelle" ? MICHELLE : undefined;
@@ -278,14 +284,24 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
         robotRoot.add(rig.model);
         mirageExpr = createMirageExpressionController(rig.model);
         if (!charDef) {
+          if (portrait) dressForVeil(rig.model);
+          if (portrait && (startedAt < 0 || performance.now() / 1000 - startedAt < VEIL_POSE_HOLD)) {
+            opening = createVeilOpening(rig);
+          }
+          if (isVeil) alignBoots = createVeilContact(rig.model, robotRoot, PLATFORM_TOP, portrait ? scene : undefined);
           const headParam = new URLSearchParams(window.location.search).get("head3dgs");
           const initOn = headParam !== "0" && head3dgsOnRef.current;
           setHead3dgsOn(initOn);
           hybridHead = createHybrid3dgsHead({
             renderer,
+            loadSpark,
             scene,
             model: rig.model,
             initialEnabled: initOn,
+            neckOverlap: isVeil ? .012 : 0,
+            keepCollar: isVeil,
+            portrait,
+            tint: isVeil && !portrait ? new THREE.Color(1.04, .94, .86) : undefined,
             onStatusChange: (s) => setHead3dgsStatus(s),
           });
         }
@@ -554,20 +570,21 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
     },
   };
 
+  const resolution = portrait ? createVeilResolution(renderer, composer) : undefined;
   const resize = () => {
     const width = host.clientWidth || window.innerWidth;
     const height = host.clientHeight || window.innerHeight;
+    resolution?.resize(width, height, window.devicePixelRatio);
     renderer.setSize(width, height);
     composer.setSize(width, height);
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
-    const portrait = camera.aspect < 0.8;
-    baseRadius = portrait ? 6.6 : camera.aspect < 1.2 ? 4.9 : 4.2;
+    baseRadius = camera.aspect < 0.8 ? 6.6 : camera.aspect < 1.2 ? 4.9 : 4.2;
   };
   resize();
   window.addEventListener("resize", resize);
 
-  const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const motionPreference = window.matchMedia("(prefers-reduced-motion: reduce)");
   const stageCam = createStageCamera();
   const startedMs = performance.now();
   let lastMs = startedMs;
@@ -576,6 +593,8 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
     raf = requestAnimationFrame(animate);
     // 0.05 だと低fpsの環境でモーションが実時間より遅れる（曲とズレる）。0.25 まで許す。
     const dt = Math.min((nowMs - lastMs) / 1000, 0.25);
+    const reduceMotion = motionPreference.matches;
+    if (mixer) resolution?.sample(dt);
     lastMs = nowMs;
     const t = (nowMs - startedMs) / 1000;
 
@@ -671,6 +690,9 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
       }
     }
 
+    const elapsed = startedAt < 0 ? 0 : Math.max(0, nowMs / 1000 - startedAt);
+    const openingWeight = opening?.(elapsed) ?? 0;
+    if (openingWeight === 0) opening = null;
     mixer?.update(dt);
     // 生成モーションの前進・横移動・上下移動（ジャンプ）を robotRoot へ反映
     if (generatedRoot && generatedAction) {
@@ -702,8 +724,11 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
     // three-vrm: 正規化ボーンを実際のボーンへ反映する
     vrmRig?.vrm.update(dt);
 
-    robotRoot.position.set(stageX, PLATFORM_TOP + stageY, stageZ);
+    robotRoot.position.set(stageX - .052 * openingWeight, PLATFORM_TOP + stageY, stageZ + .30 * openingWeight);
     robotRoot.rotation.y = baseYaw;
+    const planted = openingWeight > 0 || (mode === "dance" && !generatedRoot && !learnedStream);
+    alignBoots?.(planted);
+    if (portrait && alignBoots) contactShadow.material.opacity = planted ? .42 : 1;
     const f = faceRef.current;
     mirageExpr?.update(
       dt,
@@ -728,9 +753,8 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
     const rhythm = audio.getPhase();
     const section = rhythm.playing ? sectionAtBar(TRACKS[audio.track], rhythm.bar) : null;
     const beat = rhythm.bar * 4 + rhythm.beat + rhythm.phase;
-    updateLights(dt, section, beat, pulse, reduceMotion);
 
-    const intro = startedAt < 0 ? 0 : Math.min(1, (nowMs / 1000 - startedAt) / 1.6);
+    const intro = Math.min(1, elapsed / 1.6);
     const ease = 1 - Math.pow(1 - intro, 3);
     updateStageCamera(camera, stageCam, {
       dt,
@@ -738,13 +762,19 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
       fixed: camFixedRef.current,
       reduceMotion,
       baseRadius,
-      introEase: ease,
+      introEase: portrait && avatar === "mixamo" ? 1 : ease,
+      isVeil,
       pulse,
       targetX: stageX,
       targetY: stageY,
       targetZ: stageZ,
     });
 
+    updateLights(dt, section, beat, pulse, reduceMotion);
+    if (portrait && openingWeight && !reduceMotion) {
+      portrait.wind.x -= .182 * openingWeight;
+      portrait.wind.y += .049 * openingWeight;
+    }
     hybridHead?.update({
       audioLevel: geminiOutLevelRef.current,
       smile: f.presentRef.current ? f.expressionRef.current.smile : 0,

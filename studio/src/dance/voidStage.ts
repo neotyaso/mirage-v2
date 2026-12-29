@@ -1,3 +1,4 @@
+import { voidLayout } from "./voidLayout";
 import * as THREE from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import type { SectionId } from "./show";
@@ -79,17 +80,7 @@ export function createVoidStage(scene: THREE.Scene, deck: number) {
     pieces.push(geo.translate(x, y, z));
   }
 
-  // The central opening continues into a darker second bay.
-  slab(0, 3.6, -16, 20, 7.2, 0.4);
-  slab(0, 7.4, -2, 20, 0.4, 28);
-  for (const side of [-1, 1]) {
-    slab(side * 10, 3.6, -2, 0.4, 7.2, 28);
-    slab(side * 6.5, 3.6, -9.6, 7, 7.2, 0.5);
-    for (const z of [-4.5, -8.1, -11.7]) slab(side * 3.6, 3.6, z, 0.9, 7.2, 0.9);
-    for (const z of [4.5, 0, -4.5]) slab(side * 8.1, 3.6, z, 0.9, 7.2, 1.8);
-  }
-  for (const z of [2.7, -0.9, -4.5, -8.1, -11.7]) slab(0, 6.75, z, 20, 0.9, 0.9);
-  slab(0, 5.4, -9.6, 6, 3.6, 0.5);
+  for (const bounds of voidLayout()) slab(...bounds);
   const shell = new THREE.Mesh(mergeGeometries(pieces), new THREE.MeshStandardMaterial({
     map: concrete, vertexColors: true, color: 0xaca9a4, roughness: 0.91,
   }));
@@ -150,10 +141,11 @@ export function createVoidStage(scene: THREE.Scene, deck: number) {
   room.add(floor);
 
   const levels: Record<SectionId, number> = { intro: 0.55, build: 0.9, drop: 1.45, break: 0.38, outro: 0.5 };
-  return (dt: number, section: SectionId | null, pulse: number, reduced: boolean) => {
+  const update = (dt: number, section: SectionId | null, pulse: number, reduced: boolean) => {
     const target = reduced || !section ? 0.78 : levels[section] + pulse * 0.25;
     brightness.value = THREE.MathUtils.damp(brightness.value, target, 6, dt);
     panel.color.copy(white).multiplyScalar(2.8 * brightness.value);
     strip.color.setHex(0xadc3d9).multiplyScalar(1.6 * brightness.value);
   };
+  return { shell, update };
 }
