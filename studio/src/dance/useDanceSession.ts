@@ -3,6 +3,7 @@ import type { FunctionCall } from "@google/genai";
 import { TOOL_DECLARATIONS, useGeminiLive } from "../hooks/useGeminiLive";
 import { isDanceMove, isDanceStyle } from "./dance";
 import { mountStage, type StageApi } from "./stageEngine";
+import { startDanceSession } from "./startDanceSession";
 import { useStageMemory } from "./useStageMemory";
 import { useStageVision } from "./useStageVision";
 import { DJ_SYSTEM_PROMPT, DJ_TOOLS } from "./mc";
@@ -305,31 +306,22 @@ export function useDanceSession() {
   }, [cinema]);
 
   const startSession = (watchOnly: boolean) => {
-    if (startedRef.current) return;
-    startedRef.current = true;
-    setStarted(true);
-    setMcError(null);
-    setClipLabel("IDLE");
-    setShow((s) => ({ ...s, mode: "idle", playing: false }));
-    apiRef.current?.start();
-    if (watchOnly) {
-      setCinema(true);
-      apiRef.current?.playTrack("neon");
-      return;
-    }
-    // 鑑賞専用の再生では外部モーション生成を起動しない。
-    const motionUrl = process.env.NEXT_PUBLIC_MOTION_URL;
-    if (motionUrl) {
-      void fetch(motionUrl, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text: "a person standing", seconds: 2 }),
-        signal: AbortSignal.timeout(240_000),
-      }).catch(() => {});
-    }
-
-    triggerSingleGpuWarmup();
-    void connectWithMemory().catch((e) => setMcError((e as Error).message));
+    startDanceSession(startedRef, watchOnly, {
+      prepare() {
+        setStarted(true);
+        setMcError(null);
+        setClipLabel("IDLE");
+        setShow((s) => ({ ...s, mode: "idle", playing: false }));
+      },
+      startStage: () => apiRef.current?.start(),
+      setCinema,
+      playTrack: (id) => apiRef.current?.playTrack(id),
+      motionUrl: process.env.NEXT_PUBLIC_MOTION_URL,
+      request: (url, init) => fetch(url, init),
+      warmup: triggerSingleGpuWarmup,
+      connectWithMemory,
+      onError: setMcError,
+    });
   };
 
   const toggleTalk = () => {

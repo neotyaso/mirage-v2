@@ -127,6 +127,7 @@ Next.js（3000）、DDGS（4479）、crawl4ai（11235）が起動します。[�
 
 ```bash
 pnpm test    # トラッキング、モデル、モーション、音源、拍、ダンスなどの自己テスト
+pnpm test:all # pnpm test の成功後に VEIL の4つのテストとセッション開始テストを順に実行
 pnpm build   # Next.js の本番ビルド
 ```
 

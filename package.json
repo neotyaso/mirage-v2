@@ -8,6 +8,7 @@
     "dev:app": "pnpm --dir studio dev",
     "health": "node scripts/health-check.mjs",
     "test": "node scripts/test-tracking.mjs && node scripts/test-mixamo.mjs && node scripts/test-character.mjs && node scripts/test-motions.mjs && node scripts/test-audio.mjs && node scripts/test-sections.mjs && node scripts/test-dance.mjs",
+    "test:all": "pnpm test && pnpm --dir studio test:veil && pnpm --dir studio exec node --import tsx scripts/testDanceSession.ts",
     "build": "pnpm --dir studio build",
     "start": "pnpm --dir studio start"
   },
