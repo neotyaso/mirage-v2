@@ -1,6 +1,6 @@
 "use client";
 
-import { useSyncExternalStore } from "react";
+import { useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { useDanceSession } from "./useDanceSession";
 import { CameraSelector, StageControls, VisionMonitor, MotionRequest } from "./StageControls";
 import { VeilComparison } from "./VeilComparison";
@@ -26,23 +26,69 @@ export function DanceStage() {
   return <LiveStage veil={new URLSearchParams(search).get("bg") === "veil"} />;
 }
 
+function VeilCinemaControls({ children }: { children: ReactNode }) {
+  const panel = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const element = panel.current!;
+    let timer: number;
+
+    function wake() {
+      element.removeAttribute("data-idle");
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        if (!element.contains(document.activeElement)) element.setAttribute("data-idle", "");
+      }, 4000);
+    }
+
+    // Wait for the tap's click so it cannot activate a control beneath the finger.
+    function move(event: PointerEvent) {
+      if (event.pointerType !== "touch") wake();
+    }
+
+    wake();
+    window.addEventListener("pointermove", move);
+    window.addEventListener("click", wake);
+    window.addEventListener("keydown", wake);
+    document.addEventListener("visibilitychange", wake);
+    element.addEventListener("focusin", wake);
+    element.addEventListener("focusout", wake);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("click", wake);
+      window.removeEventListener("keydown", wake);
+      document.removeEventListener("visibilitychange", wake);
+      element.removeEventListener("focusin", wake);
+      element.removeEventListener("focusout", wake);
+    };
+  }, []);
+
+  return <div className="veil-cinema-controls" role="group" aria-label="鑑賞操作" ref={panel}>{children}</div>;
+}
+
 function LiveStage({ veil }: { veil: boolean }) {
   const name = veil ? "VEIL" : "VOID";
   const number = veil ? "02" : "01";
   const { hostRef, started, cinema, setCinema, controls, vision, request,
     show, clipLabel, mcCaption, startSession, veilEntry } = useDanceSession();
   const waiting = veil && !canWatchVeil(veilEntry);
+  const reveal = (
+    <button className="dj-reveal" onClick={() => setCinema(false)} aria-label="操作を表示">
+      CONTROLS
+    </button>
+  );
 
   return (
     <div data-stage={name} className={`dj ${started ? "is-started" : ""} ${cinema ? "is-cinema" : ""}`}>
       <div className="dj-canvas" ref={hostRef} />
 
-      {cinema && controls.watchVeil && <CameraSelector controls={controls} />}
-      {cinema && (
-        <button className="dj-reveal" onClick={() => setCinema(false)} aria-label="操作を表示">
-          CONTROLS
-        </button>
-      )}
+      {cinema && (controls.watchVeil ? (
+        <VeilCinemaControls>
+          <CameraSelector controls={controls} />
+          {reveal}
+        </VeilCinemaControls>
+      ) : reveal)}
       <StageControls stageLabel={name + "　/　" + number} controls={controls} vision={vision} />
 
       <aside className="dj-readout" aria-live="polite">
@@ -81,7 +127,10 @@ function LiveStage({ veil }: { veil: boolean }) {
               )}
             </small>
           )}
-          <small>音楽が流れます。WATCH {name} はマイク不要、START SESSION は音声対話を開始します。</small>
+          <small>
+            音楽が流れます。WATCH {name} はマイク不要、START SESSION は音声対話を開始します。
+            {veil && " 鑑賞中はタップ・マウス移動・Tab で操作を表示できます。"}
+          </small>
         </div>
       </div>
     </div>

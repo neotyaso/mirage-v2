@@ -1101,7 +1101,32 @@ body {
   letter-spacing: .05em;
 }
 
-.dj.is-cinema > .dj-camera {
+.veil-cinema-controls {
+  position: absolute;
+  inset: 0;
+  z-index: 4;
+  pointer-events: none;
+}
+
+.veil-cinema-controls > * { pointer-events: auto; }
+
+/* Preserve keyboard and assistive technology access while disabling hit testing. */
+.veil-cinema-controls[data-idle]:not(:focus-within) {
+  opacity: 0;
+}
+
+.veil-cinema-controls[data-idle]:not(:focus-within) > * { pointer-events: none; }
+
+@supports selector(select:open) {
+  .veil-cinema-controls[data-idle]:has(select:open) { opacity: 1; }
+  .veil-cinema-controls[data-idle]:has(select:open) > * { pointer-events: auto; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .veil-cinema-controls[data-idle]:not(:focus-within) { transition: opacity 320ms ease; }
+}
+
+.veil-cinema-controls > .dj-camera {
   position: absolute;
   z-index: 4;
   left: max(14px, env(safe-area-inset-left));
@@ -1111,7 +1136,7 @@ body {
 }
 
 .dj-camera:focus-visible { outline: 2px solid #ffd1ae; }
-.dj.is-cinema > .dj-camera:is(:hover, :focus-visible) { opacity: 1; }
+.veil-cinema-controls > .dj-camera:is(:hover, :focus-visible) { opacity: 1; }
 
 /* The opening pose extends to the left of centre by about 24vh. */
 @media (aspect-ratio > 6/5) {
