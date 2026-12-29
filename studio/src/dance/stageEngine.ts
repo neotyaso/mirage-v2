@@ -2,7 +2,7 @@ import { learnDance, type LearnedStream } from "./learnDance";
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { DanceAudio } from "./audio";
-import { createStageCamera, updateStageCamera } from "./camera";
+import { createStageCamera, updateStageCamera, type CameraView } from "./camera";
 import { createStageScene } from "./stageScene";
 import { createVeilContact } from "./veilContact";
 import { dressForVeil } from "./veilCostume";
@@ -65,7 +65,7 @@ type StageBindings = {
   apiRef: React.RefObject<StageApi | null>;
   faceRef: React.RefObject<ReturnType<typeof useFaceDetection>>;
   geminiOutLevelRef: React.RefObject<number>;
-  camFixedRef: React.RefObject<boolean>;
+  cameraRef: React.RefObject<{ cameraView: CameraView; watchVeil: boolean }>;
   head3dgsOnRef: React.RefObject<boolean>;
   onMode: (mode: ShowMode) => void;
   onVeilEntry: (state: VeilEntry) => void;
@@ -77,7 +77,7 @@ type StageBindings = {
 
 // Own the animation loop and stage API for one mounted canvas.
 export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
-  const { apiRef, faceRef, geminiOutLevelRef, camFixedRef, head3dgsOnRef,
+  const { apiRef, faceRef, geminiOutLevelRef, cameraRef, head3dgsOnRef,
     onMode, setClipLabel, setLearnedSource, setHead3dgsOn, setHead3dgsStatus } = bindings;
   const { isVeil, clothReady, portrait, scene, camera, renderer, composer, loadSpark, contactShadow, updateLights, disposeScene } =
     createStageScene(host, PLATFORM_TOP);
@@ -779,10 +779,12 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
 
     const intro = Math.min(1, elapsed / 1.6);
     const ease = 1 - Math.pow(1 - intro, 3);
+    const { cameraView, watchVeil } = cameraRef.current;
     updateStageCamera(camera, stageCam, {
       dt,
       mode,
-      fixed: camFixedRef.current,
+      fixed: !watchVeil && cameraView === "front",
+      manual: watchVeil && cameraView !== "auto" ? cameraView : undefined,
       reduceMotion,
       baseRadius,
       introEase: portrait && avatar === "mixamo" ? 1 : ease,

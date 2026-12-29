@@ -2,7 +2,7 @@
 
 import { useSyncExternalStore } from "react";
 import { useDanceSession } from "./useDanceSession";
-import { StageControls, VisionMonitor, MotionRequest } from "./StageControls";
+import { CameraSelector, StageControls, VisionMonitor, MotionRequest } from "./StageControls";
 import { VeilComparison } from "./VeilComparison";
 import { readVeilPreview } from "./veilPreview";
 import { canWatchVeil } from "./veilEntry";
@@ -37,6 +37,7 @@ function LiveStage({ veil }: { veil: boolean }) {
     <div data-stage={name} className={`dj ${started ? "is-started" : ""} ${cinema ? "is-cinema" : ""}`}>
       <div className="dj-canvas" ref={hostRef} />
 
+      {cinema && controls.watchVeil && <CameraSelector controls={controls} />}
       {cinema && (
         <button className="dj-reveal" onClick={() => setCinema(false)} aria-label="操作を表示">
           CONTROLS

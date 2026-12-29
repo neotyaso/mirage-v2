@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { FunctionCall } from "@google/genai";
 import { TOOL_DECLARATIONS, useGeminiLive } from "../hooks/useGeminiLive";
 import { isDanceMove, isDanceStyle } from "./dance";
+import type { CameraView } from "./camera";
 import { mountStage, type StageApi } from "./stageEngine";
 import { readVeilPreview } from "./veilPreview";
 import { canWatchVeil, type VeilEntry } from "./veilEntry";
@@ -47,8 +48,9 @@ export function useDanceSession() {
   const [started, setStarted] = useState(false);
   const [veilEntry, setVeilEntry] = useState<VeilEntry>("loading");
   const [muted, setMuted] = useState(false);
-  const [camFixed, setCamFixed] = useState(false);
-  const camFixedRef = useRef(false);
+  const [cameraView, setCameraView] = useState<CameraView>("auto");
+  const [watchVeil, setWatchVeil] = useState(false);
+  const cameraRef = useRef({ cameraView, watchVeil });
   const [head3dgsOn, setHead3dgsOn] = useState(true);
   const head3dgsOnRef = useRef(true);
   const [head3dgsStatus, setHead3dgsStatus] = useState<"idle" | "loading" | "ready" | "error">("idle");
@@ -87,7 +89,7 @@ export function useDanceSession() {
   const showRef = useRef(show);
 
   useEffect(() => { showRef.current = show; }, [show]);
-  useEffect(() => { camFixedRef.current = camFixed; }, [camFixed]);
+  useEffect(() => { cameraRef.current = { cameraView, watchVeil }; }, [cameraView, watchVeil]);
   useEffect(() => { head3dgsOnRef.current = head3dgsOn; }, [head3dgsOn]);
   const applyAction = useCallback((action: ShowAction) => {
     const api = apiRef.current;
@@ -292,7 +294,7 @@ export function useDanceSession() {
     if (!host || readVeilPreview(location.search)) return;
     return mountStage(host, {
       onVeilEntry: setVeilEntry,
-      apiRef, faceRef, geminiOutLevelRef, camFixedRef, head3dgsOnRef,
+      apiRef, faceRef, geminiOutLevelRef, cameraRef, head3dgsOnRef,
       setClipLabel, setLearnedSource, setHead3dgsOn, setHead3dgsStatus,
       onMode(mode: ShowMode) {
         setShow((prev) => (prev.mode === mode ? prev : { ...prev, mode }));
@@ -311,9 +313,11 @@ export function useDanceSession() {
   }, [cinema]);
 
   const startSession = (watchOnly: boolean) => {
-    if (watchOnly && new URLSearchParams(location.search).get("bg") === "veil" && !canWatchVeil(veilEntry)) return;
+    const watchingVeil = watchOnly && new URLSearchParams(location.search).get("bg") === "veil";
+    if (watchingVeil && !canWatchVeil(veilEntry)) return;
     startDanceSession(startedRef, watchOnly, {
       prepare() {
+        setWatchVeil(watchingVeil);
         setStarted(true);
         setMcError(null);
         setClipLabel("IDLE");
@@ -415,8 +419,8 @@ export function useDanceSession() {
     controls: {
       gemini, toggleTalk, talkConnecting, micOn, handleVoiceSelect, head3dgsOn,
       toggleHead, toggleMusic, head3dgsStatus, memoryVersion, playedSongsCount, memoryCompiling,
-      lastMemoryNote, compileSessionMemory, generating, generateWalk, show, camFixed,
-      setCamFixed, setCinema, toggleMute, muted,
+      lastMemoryNote, compileSessionMemory, generating, generateWalk, show, watchVeil, cameraView,
+      setCameraView, setCinema, toggleMute, muted,
     },
     request: {
       sendMotion, learnedSource, lastMotion, setPromptMode, generating, promptMode,

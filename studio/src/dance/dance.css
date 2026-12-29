@@ -1091,6 +1091,28 @@ body {
 
 .dj-reveal:is(:hover, :focus-visible) { opacity: 1; }
 
+.dj-camera {
+  appearance: auto;
+  color-scheme: dark;
+  color: var(--dj-ink);
+  border-color: #ffffff55;
+  background-color: #120c10bf;
+  font-size: 11px;
+  letter-spacing: .05em;
+}
+
+.dj.is-cinema > .dj-camera {
+  position: absolute;
+  z-index: 4;
+  left: max(14px, env(safe-area-inset-left));
+  bottom: max(18px, env(safe-area-inset-bottom));
+  min-height: 40px;
+  opacity: .78;
+}
+
+.dj-camera:focus-visible { outline: 2px solid #ffd1ae; }
+.dj.is-cinema > .dj-camera:is(:hover, :focus-visible) { opacity: 1; }
+
 /* The opening pose extends to the left of centre by about 24vh. */
 @media (aspect-ratio > 6/5) {
   .dj[data-stage="VEIL"] .dj-start h1 {

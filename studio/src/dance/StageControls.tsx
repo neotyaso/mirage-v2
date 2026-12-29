@@ -1,13 +1,31 @@
 import Link from "next/link";
 import { VoiceSelector } from "./VoiceSelector";
 import { MemoryPanel } from "./MemoryPanel";
+import { fixedShots, type CameraView } from "./camera";
 import type { DanceSession } from "./useDanceSession";
+
+const viewLabels = { auto: "自動", front: "全身正面", closeup_pan: "寄り", side_orbit: "斜め" };
+
+export function CameraSelector({ controls }: Pick<DanceSession, "controls">) {
+  return (
+    <select
+      aria-label="鑑賞カメラ"
+      className="dj-icon dj-camera"
+      value={controls.cameraView}
+      onChange={event => controls.setCameraView(event.target.value as CameraView)}
+    >
+      <option value="auto">CAM · {viewLabels.auto}</option>
+      {fixedShots.map(id => <option key={id} value={id}>CAM · {viewLabels[id]}</option>)}
+    </select>
+  );
+}
 
 export function StageControls({ controls, vision, stageLabel }: Pick<DanceSession, "controls" | "vision"> & { stageLabel: string }) {
   const { gemini, toggleTalk, talkConnecting, micOn, handleVoiceSelect, head3dgsOn,
     toggleHead, toggleMusic, head3dgsStatus, memoryVersion, playedSongsCount, memoryCompiling,
-    lastMemoryNote, compileSessionMemory, generating, generateWalk, show, camFixed,
-    setCamFixed, setCinema, toggleMute, muted } = controls;
+    lastMemoryNote, compileSessionMemory, generating, generateWalk, show, cameraView,
+    setCameraView, setCinema, toggleMute, muted } = controls;
+  const camFixed = cameraView === "front";
   const { visionOn, setVisionOn, visionStatus } = vision;
   return (
     <header className="dj-top">
@@ -92,13 +110,15 @@ export function StageControls({ controls, vision, stageLabel }: Pick<DanceSessio
         >
           {show.playing ? "STOP MUSIC" : "PLAY MUSIC"}
         </button>
-        <button
-          className="dj-icon"
-          onClick={() => setCamFixed((v) => !v)}
-          aria-label={camFixed ? "カメラを自動切替にする" : "カメラを正面固定にする"}
-        >
-          {camFixed ? "CAM: FRONT" : "CAM: AUTO"}
-        </button>
+        {controls.watchVeil ? <CameraSelector controls={controls} /> : (
+          <button
+            className="dj-icon"
+            onClick={() => setCameraView(camFixed ? "auto" : "front")}
+            aria-label={camFixed ? "カメラを自動切替にする" : "カメラを正面固定にする"}
+          >
+            {camFixed ? "CAM: FRONT" : "CAM: AUTO"}
+          </button>
+        )}
         <button className="dj-icon" onClick={() => setCinema(true)}>CINEMA</button>
         <button className="dj-icon" onClick={toggleMute} aria-label={muted ? "音を出す" : "音を消す"}>
           {muted ? "SOUND OFF" : "SOUND ON"}

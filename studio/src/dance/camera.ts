@@ -10,6 +10,10 @@ export type CameraShotId =
   | "dolly_in"
   | "high_stage";
 
+export const fixedShots = ["front", "closeup_pan", "side_orbit"] as const;
+export type FixedShot = typeof fixedShots[number];
+export type CameraView = "auto" | FixedShot;
+
 const DANCE_SHOTS: CameraShotId[] = [
   "dolly_in",
   "closeup_pan",
@@ -30,6 +34,7 @@ export type StageCameraState = {
   pos: THREE.Vector3;
   look: THREE.Vector3;
   initialized: boolean;
+  manual?: FixedShot;
 };
 
 export function createStageCamera(): StageCameraState {
@@ -65,6 +70,7 @@ export function updateStageCamera(
     introEase: number;
     isVeil?: boolean;
     snap?: boolean;
+    manual?: FixedShot;
     pulse: number;
     targetX: number;
     targetY: number;
@@ -72,33 +78,40 @@ export function updateStageCamera(
   },
 ) {
   const { dt, mode, fixed, reduceMotion, baseRadius, introEase, pulse, targetX, targetY, targetZ } = params;
-  const dancing = mode === "dance" && !fixed && !reduceMotion;
+  const automatic = mode === "dance" && !fixed && !reduceMotion;
+  const manual = params.manual;
+  const changed = state.manual !== manual;
+  state.manual = manual;
 
   // ダンス開始・終了の切り替わり
-  if (dancing && !state.wasDancing) {
+  if (automatic && !state.wasDancing) {
     state.shotIndex = 0;
     state.shot = DANCE_SHOTS[0];
     state.shotElapsed = 0;
     state.sideSign = 1;
-  } else if (!dancing && state.wasDancing) {
+  } else if (!automatic && state.wasDancing) {
     state.shot = "front";
     state.shotElapsed = 0;
   }
-  state.wasDancing = dancing;
+  state.wasDancing = automatic;
 
-  let cutSnap = params.snap ?? false;
-  if (dancing) {
+  let cutSnap = params.snap || (changed && reduceMotion);
+  if (automatic) {
     state.shotElapsed += dt;
     if (state.shotElapsed >= SHOT_DURATION) {
       advanceCameraShot(state);
-      cutSnap = true;
+      if (!manual && !changed) cutSnap = true;
     }
   }
 
   // ショット内の進行度 (0..1)
-  const u = Math.min(1, state.shotElapsed / SHOT_DURATION);
+  // Keep the director's clock running behind a manual composition.
+  const shot = manual ?? state.shot;
+  const dancing = manual ? manual !== "front" : automatic;
+  const elapsed = manual ? (manual === "side_orbit" ? .3 : 3.25) : state.shotElapsed;
+  const u = Math.min(1, elapsed / SHOT_DURATION);
   const smoothU = u * u * (3 - 2 * u);
-  const s = state.sideSign;
+  const s = manual ? 1 : state.sideSign;
   const introOffset = (1 - introEase) * 1.8;
 
   let angle = 0;
@@ -115,7 +128,7 @@ export function updateStageCamera(
     lookY = mode === "talk" ? 1.24 : 1.05;
     fov = 36;
   } else {
-    switch (state.shot) {
+    switch (shot) {
       case "dolly_in":
         if (params.isVeil) {
           // Start in the opening between the curtains. Ease closer without
@@ -178,7 +191,7 @@ export function updateStageCamera(
         break;
     }
     // ビートの頭でほんの少しだけ躍動感（ハンドヘルド感）を乗せる
-    radius -= pulse * 0.06;
+    if (!manual) radius -= pulse * 0.06;
   }
 
   if (params.isVeil && !dancing && mode !== "talk") {
@@ -191,8 +204,8 @@ export function updateStageCamera(
     // Leave room for extended arms in the full shots. In the portrait
     // close-up, place the eyes in the upper third rather than mid-frame.
     const portrait = 1 - THREE.MathUtils.smoothstep(camera.aspect, .48, .8);
-    const close = state.shot === "closeup_pan";
-    const wide = state.shot === "wide_pull";
+    const close = shot === "closeup_pan";
+    const wide = shot === "wide_pull";
     const width = wide ? 1.95 + .26 * smoothU : 1.69;
     const safeRadius = width / (2 * Math.tan(THREE.MathUtils.degToRad(fov) * .5) * camera.aspect);
     const distance = close ? radius : Math.max(safeRadius, radius * (wide ? .76 : .84));

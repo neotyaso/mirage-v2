@@ -1,8 +1,8 @@
-import { createStageCamera, updateStageCamera } from "./camera";
+import { createStageCamera, fixedShots, updateStageCamera } from "./camera";
 import type { PerspectiveCamera } from "three";
 
 export const clothModes = ["curtain", "classic", "mesh", "gs", "dense"] as const;
-export const previewShots = ["front", "closeup_pan", "side_orbit"] as const;
+export const previewShots = fixedShots;
 
 export function readVeilPreview(search: string) {
   const params = new URLSearchParams(search);
@@ -24,11 +24,8 @@ export type VeilPreview = NonNullable<ReturnType<typeof readVeilPreview>>;
 
 export function frameVeilPreview(camera: PerspectiveCamera, shot: VeilPreview["shot"]) {
   const state = createStageCamera();
-  state.shot = shot;
-  state.wasDancing = shot !== "front";
-  state.shotElapsed = shot === "side_orbit" ? .3 : 3.25;
   updateStageCamera(camera, state, {
-    fixed: shot === "front", mode: "dance", dt: 0, snap: true, isVeil: true,
+    fixed: true, manual: shot, mode: "dance", dt: 0, snap: true, isVeil: true,
     baseRadius: camera.aspect < .8 ? 6.6 : camera.aspect < 1.2 ? 4.9 : 4.2,
     introEase: 1, reduceMotion: false, pulse: 0, targetX: 0, targetY: 0, targetZ: 0,
   });

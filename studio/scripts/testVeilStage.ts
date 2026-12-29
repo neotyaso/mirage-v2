@@ -89,6 +89,41 @@ for (const aspect of [390 / 844, 9 / 16, 3 / 4]) {
   assert.equal(shots.size, 6);
 }
 
+// Manual shots hold their composition while the automatic sequence advances.
+for (const aspect of [16 / 9, 390 / 844, 9 / 16]) {
+  const view = new THREE.PerspectiveCamera(36, aspect, .1, 80);
+  const director = createStageCamera();
+  const params = { ...frame, dt: 1 / 60, baseRadius: aspect < .8 ? 6.6 : 4.2 };
+  updateStageCamera(view, director, params);
+  const start = view.position.clone();
+  updateStageCamera(view, director, { ...params, manual: "closeup_pan" });
+  assert.ok(view.position.z < start.z && view.position.z > .9 * start.z);
+  for (const manual of ["closeup_pan", "side_orbit", "front"] as const) {
+    for (let i = 0; i < 180; i++) updateStageCamera(view, director, { ...params, manual, pulse: i % 2 });
+    view.updateMatrixWorld(true);
+    const head = new THREE.Vector3(0, 1.86, .3).project(view);
+    assert.ok(Math.abs(head.y) < .98 && Math.abs(head.x) < 1);
+    if (manual === "closeup_pan") {
+      assert.ok(view.fov < 33);
+    } else {
+      const foot = new THREE.Vector3(0, .14, .3).project(view);
+      assert.ok(foot.y > -.98);
+      for (const x of [-.78, .78]) assert.ok(Math.abs(new THREE.Vector3(x, 1.37, 0).project(view).x) < 1);
+    }
+    if (manual === "side_orbit") assert.ok(view.position.x > 1);
+  }
+  assert.equal(director.shot, "closeup_pan");
+  const elapsed = director.shotElapsed;
+  updateStageCamera(view, director, params);
+  assert.ok(director.shotElapsed > elapsed);
+  updateStageCamera(view, director, { ...params, manual: "side_orbit", reduceMotion: true });
+  const still = view.position.clone();
+  updateStageCamera(view, director, { ...params, manual: "side_orbit", reduceMotion: true, pulse: 1 });
+  assert.ok(view.position.equals(still));
+  updateStageCamera(view, director, { ...params, reduceMotion: true });
+  assert.equal(view.position.x, 0);
+}
+
 // A single slow frame must not resize the renderer, nor should a stable
 // device pay a quality penalty for having a large viewport.
 const canvas: number[] = [], post: number[] = [];
