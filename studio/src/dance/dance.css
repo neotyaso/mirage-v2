@@ -1067,6 +1067,12 @@ body {
   background: #ecd3ad;
 }
 
+.dj-entry button:first-child:disabled {
+  cursor: wait;
+  opacity: .55;
+  transform: none;
+}
+
 .dj-reveal {
   position: absolute;
   right: 18px;
@@ -1125,3 +1131,37 @@ body {
   .dj-top-right { justify-content: flex-start; }
   .dj-readout { display: none; }
 }
+
+.veil-compare, .veil-status {
+  position: absolute;
+  z-index: 5;
+  left: 12px;
+  bottom: 12px;
+  max-width: calc(100% - 24px);
+  max-height: calc(100% - 24px);
+  overflow: auto;
+  padding: 10px 14px;
+  background: #140e10ed;
+  border: 1px solid #ffffff35;
+  border-radius: 8px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.veil-status { top: 12px; bottom: auto; }
+.veil-compare summary, .veil-compare button { cursor: pointer; }
+.veil-compare form, .veil-compare form div {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.veil-compare form { max-width: 380px; margin-top: 10px; gap: 10px; }
+.veil-compare input, .veil-compare select, .veil-compare button {
+  background: #382930;
+  color: white;
+  border-radius: 4px;
+  padding: 6px;
+}
+.veil-compare input { width: 65px; }
+.veil-compare button[aria-pressed="true"] { background: #ffd1ae; color: #381419; }
+.veil-compare a { margin-left: auto; text-decoration: underline; }

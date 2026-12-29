@@ -8,6 +8,8 @@ import { createVeilContact } from "./veilContact";
 import { dressForVeil } from "./veilCostume";
 import { createVeilOpening, VEIL_POSE_HOLD } from "./veilOpening";
 import { createVeilResolution } from "./veilResolution";
+import { mountVeilMetrics } from "./veilMetrics";
+import { createVeilEntry, type VeilEntry } from "./veilEntry";
 import type { useFaceDetection } from "../hooks/useFaceDetection";
 import { mergeDanceCue, type DanceCue, type DanceMove, type DanceStyle } from "./dance";
 import { MICHELLE, ROBOT, clipForStyle as mixamoClipForStyle, loadMixamoRig, timeScaleForClip, type RootMotion } from "./mixamo";
@@ -66,6 +68,7 @@ type StageBindings = {
   camFixedRef: React.RefObject<boolean>;
   head3dgsOnRef: React.RefObject<boolean>;
   onMode: (mode: ShowMode) => void;
+  onVeilEntry: (state: VeilEntry) => void;
   setClipLabel: (label: string) => void;
   setLearnedSource: (source: { title: string; url: string }) => void;
   setHead3dgsOn: (on: boolean) => void;
@@ -76,8 +79,21 @@ type StageBindings = {
 export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
   const { apiRef, faceRef, geminiOutLevelRef, camFixedRef, head3dgsOnRef,
     onMode, setClipLabel, setLearnedSource, setHead3dgsOn, setHead3dgsStatus } = bindings;
-  const { isVeil, portrait, scene, camera, renderer, composer, loadSpark, contactShadow, updateLights, disposeScene } =
+  const { isVeil, clothReady, portrait, scene, camera, renderer, composer, loadSpark, contactShadow, updateLights, disposeScene } =
     createStageScene(host, PLATFORM_TOP);
+  const entry = isVeil ? createVeilEntry(bindings.onVeilEntry) : undefined;
+  const entryTimer = entry && window.setTimeout(entry.timeout, 8000);
+  if (entry) void clothReady?.then(entry.clothLoaded);
+  function finishEntry() {
+    window.clearTimeout(entryTimer);
+    entry?.dispose();
+  }
+  function modelFailed(error: unknown) {
+    if (disposed) return;
+    entry?.failed();
+    finishEntry();
+    console.error("Stage model load failed", error);
+  }
   const audio = new DanceAudio();
   let pulse = 0;
   audio.onBeat = () => {
@@ -119,6 +135,7 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
   let pendingAtBar: PendingAction | null = null;
   let disposed = false;
   let startedAt = -1;
+  let metrics: ReturnType<typeof mountVeilMetrics> | undefined;
   let baseRadius = 4.2;
   let stageX = 0;
   let stageY = 0;
@@ -313,7 +330,7 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
         for (const [name, action] of rig.actions) actions.set(name, action);
         fadeTo(desiredClip);
       })
-      .catch((error) => console.error("Mixamo load failed", error));
+      .catch(modelFailed);
   } else {
     // 先生の実装と同じ経路: VRM + /motions/*.json（正規化ボーンの回転トラック）。
     loadVrmRig()
@@ -333,7 +350,7 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
         if (talking) actions.set("TALK", talking);
         fadeTo(desiredClip);
       })
-      .catch((error) => console.error("VRM load failed", error));
+      .catch(modelFailed);
   }
 
   const setClip = (clip: string, bpm: number) => {
@@ -372,6 +389,7 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
 
   apiRef.current = {
     start: () => {
+      finishEntry();
       pendingAtBar = null;
       justRestarted = false;
       autoDance = false;
@@ -382,6 +400,9 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
       fadeTo("Idle", true);
       setMode("idle");
       startedAt = performance.now() / 1000;
+      if (isVeil && new URLSearchParams(location.search).get("metrics") === "1") {
+        metrics ??= mountVeilMetrics(host, renderer.domElement);
+      }
     },
     setClip,
     setMuted: (m) => audio.setMuted(m),
@@ -577,6 +598,7 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
     resolution?.resize(width, height, window.devicePixelRatio);
     renderer.setSize(width, height);
     composer.setSize(width, height);
+    metrics?.reset();
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
     baseRadius = camera.aspect < 0.8 ? 6.6 : camera.aspect < 1.2 ? 4.9 : 4.2;
@@ -595,6 +617,7 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
     const dt = Math.min((nowMs - lastMs) / 1000, 0.25);
     const reduceMotion = motionPreference.matches;
     if (mixer) resolution?.sample(dt);
+    metrics?.sample(nowMs);
     lastMs = nowMs;
     const t = (nowMs - startedMs) / 1000;
 
@@ -785,13 +808,19 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
       danceEnergy: danceCue.energy,
     });
     composer.render();
+    if (entry?.pending && mixer) {
+      entry.rendered();
+      if (!entry.pending) window.clearTimeout(entryTimer);
+    }
   };
   raf = requestAnimationFrame(animate);
 
   return () => {
     disposed = true;
+    finishEntry();
     cancelAnimationFrame(raf);
     window.removeEventListener("resize", resize);
+    metrics?.dispose();
     hybridHead?.dispose();
     hybridHead = null;
     audio.dispose();

@@ -64,6 +64,7 @@ export function updateStageCamera(
     baseRadius: number;
     introEase: number;
     isVeil?: boolean;
+    snap?: boolean;
     pulse: number;
     targetX: number;
     targetY: number;
@@ -85,7 +86,7 @@ export function updateStageCamera(
   }
   state.wasDancing = dancing;
 
-  let cutSnap = false;
+  let cutSnap = params.snap ?? false;
   if (dancing) {
     state.shotElapsed += dt;
     if (state.shotElapsed >= SHOT_DURATION) {

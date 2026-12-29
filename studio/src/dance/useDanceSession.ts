@@ -3,6 +3,8 @@ import type { FunctionCall } from "@google/genai";
 import { TOOL_DECLARATIONS, useGeminiLive } from "../hooks/useGeminiLive";
 import { isDanceMove, isDanceStyle } from "./dance";
 import { mountStage, type StageApi } from "./stageEngine";
+import { readVeilPreview } from "./veilPreview";
+import { canWatchVeil, type VeilEntry } from "./veilEntry";
 import { startDanceSession } from "./startDanceSession";
 import { useStageMemory } from "./useStageMemory";
 import { useStageVision } from "./useStageVision";
@@ -43,6 +45,7 @@ export function useDanceSession() {
   const startedRef = useRef(false);
   const [cinema, setCinema] = useState(false);
   const [started, setStarted] = useState(false);
+  const [veilEntry, setVeilEntry] = useState<VeilEntry>("loading");
   const [muted, setMuted] = useState(false);
   const [camFixed, setCamFixed] = useState(false);
   const camFixedRef = useRef(false);
@@ -285,8 +288,10 @@ export function useDanceSession() {
 
   useEffect(() => {
     const host = hostRef.current;
-    if (!host) return;
+    // Hydration may run this effect before the comparison view replaces the entry screen.
+    if (!host || readVeilPreview(location.search)) return;
     return mountStage(host, {
+      onVeilEntry: setVeilEntry,
       apiRef, faceRef, geminiOutLevelRef, camFixedRef, head3dgsOnRef,
       setClipLabel, setLearnedSource, setHead3dgsOn, setHead3dgsStatus,
       onMode(mode: ShowMode) {
@@ -306,6 +311,7 @@ export function useDanceSession() {
   }, [cinema]);
 
   const startSession = (watchOnly: boolean) => {
+    if (watchOnly && new URLSearchParams(location.search).get("bg") === "veil" && !canWatchVeil(veilEntry)) return;
     startDanceSession(startedRef, watchOnly, {
       prepare() {
         setStarted(true);
@@ -405,7 +411,7 @@ export function useDanceSession() {
           : ""));
 
   return {
-    hostRef, cinema, setCinema, started, show, clipLabel, mcCaption, startSession, vision,
+    hostRef, cinema, setCinema, started, show, clipLabel, mcCaption, startSession, vision, veilEntry,
     controls: {
       gemini, toggleTalk, talkConnecting, micOn, handleVoiceSelect, head3dgsOn,
       toggleHead, toggleMusic, head3dgsStatus, memoryVersion, playedSongsCount, memoryCompiling,

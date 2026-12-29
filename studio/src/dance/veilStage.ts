@@ -6,6 +6,7 @@ import { loadVeilPoses, veilMeshVertex } from "./veilSurface";
 import { createVeilSplats } from "./veilSplats";
 import { addCurtains } from "./veilCurtains";
 import { createVeilMotion } from "./veilMotion";
+import { readVeilPreview } from "./veilPreview";
 import { createVeilLight } from "./veilLight";
 import { createVeilFocus } from "./veilFocus";
 import { curtainBackdrop } from "./veilSilk";
@@ -138,7 +139,11 @@ function lacquer(useCurtains: boolean) {
 
 export function createVeilStage(scene: THREE.Scene, deck: number, camera: THREE.PerspectiveCamera,
   loadSpark: LoadSpark, renderer: THREE.WebGLRenderer) {
-  const organza = new THREE.TextureLoader().load("/textures/veil/organza.webp");
+  const comparison = readVeilPreview(location.search);
+  let markFabric: ((loaded: boolean) => void) | undefined;
+  const fabricReady = new Promise<boolean>(resolve => { markFabric = resolve; });
+  const organza = new THREE.TextureLoader().load("/textures/veil/organza.webp",
+    () => markFabric?.(true), undefined, () => markFabric?.(false));
   organza.wrapS = organza.wrapT = THREE.MirroredRepeatWrapping;
   organza.anisotropy = 4;
   const stage = new THREE.Group();
@@ -147,7 +152,7 @@ export function createVeilStage(scene: THREE.Scene, deck: number, camera: THREE.
   scene.add(stage);
   const time = { value: 0 }, lift = { value: 0 }, glow = { value: 1 };
   const params = new URLSearchParams(location.search);
-  const mode = params.get("cloth");
+  const mode = comparison?.cloth ?? params.get("cloth");
   const useCurtains = mode === null || mode === "curtain";
   const uniforms = { time, lift, glow, organza: { value: organza } };
   const backdrop = new THREE.Mesh(new THREE.SphereGeometry(32, 48, 24), new THREE.ShaderMaterial({
@@ -175,6 +180,7 @@ export function createVeilStage(scene: THREE.Scene, deck: number, camera: THREE.
   let focus: ReturnType<typeof createVeilFocus> | undefined;
   let poses: THREE.DataTexture | undefined;
   let panel: Awaited<ReturnType<typeof createVeilSplats>> | undefined;
+  let panelReady: Promise<void> | undefined;
   async function animatePanel(mesh: THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>) {
     const map = await loadVeilPoses(abort.signal);
     if (abort.signal.aborted) return map.dispose();
@@ -209,7 +215,7 @@ export function createVeilStage(scene: THREE.Scene, deck: number, camera: THREE.
     mesh.renderOrder = -10 - depth;
     stage.add(mesh);
     if (!side && index === 7 && (gaussian || mode === "mesh")) {
-      void animatePanel(mesh).catch(error => {
+      panelReady = animatePanel(mesh).catch(error => {
         if (!abort.signal.aborted) console.warn("VEIL: retaining mesh panel", error);
       });
     }
@@ -236,7 +242,19 @@ export function createVeilStage(scene: THREE.Scene, deck: number, camera: THREE.
   let frozenLight = false;
   return {
     cue,
+    clothReady: Promise.all([fabricReady, motion?.ready, panelReady]).then(([fabric]) =>
+      fabric && (!motion || !!motion.uniforms.clothAtlas.value) &&
+      (mode !== "mesh" || !!poses) && (!gaussian || !!panel)),
     update(dt: number, section: SectionId | null, pulse: number, reduced: boolean) {
+      if (comparison) {
+        time.value = comparison.seconds;
+        lift.value = .68 * comparison.pose;
+        motion?.update(0, true);
+        light?.draw(renderer);
+        focus?.draw(renderer, camera);
+        panel?.update(time.value, lift.value, glow.value);
+        return;
+      }
       if (preview) {
         lift.value = .68 * pose;
         panel?.update(0, lift.value, 1);

@@ -157,6 +157,7 @@ export function createStageScene(host: HTMLDivElement, deck: number) {
   }
 
   return { isVeil, portrait, scene, camera, renderer, composer, loadSpark: splats.loadSpark, contactShadow, disposeScene,
+    clothReady: "clothReady" in stage ? stage.clothReady : null,
     updateLights(dt: number, section: TrackSection | null, beat: number, pulse: number, reduced: boolean) {
       stage.update(dt, section?.id ?? null, pulse, reduced);
       if (portrait && cue) {

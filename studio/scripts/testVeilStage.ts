@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import * as THREE from "three";
 import { addCurtains } from "../src/dance/veilCurtains";
 import { createVeilResolution } from "../src/dance/veilResolution";
+import { createFrameWindow } from "../src/dance/veilMetrics";
+import { canWatchVeil, createVeilEntry, type VeilEntry } from "../src/dance/veilEntry";
+import { clothModes, frameVeilPreview, readVeilPreview } from "../src/dance/veilPreview";
 import { createVeilLight } from "../src/dance/veilLight";
 import { createVeilFocus } from "../src/dance/veilFocus";
 import { createStageCamera, updateStageCamera } from "../src/dance/camera";
@@ -129,6 +132,77 @@ assert.equal(canvas.at(-1), 1920 / 1440);
 run(8, 30);
 assert.equal(canvas.at(-1), 1920 / 1440);
 assert.deepEqual(canvas, post);
+
+// Model and fabric may finish in either order. A click must wait for a rendered model.
+const states: VeilEntry[] = [];
+const entry = createVeilEntry(state => states.push(state));
+entry.clothLoaded(true);
+assert.deepEqual(states, ["loading"]);
+entry.timeout();
+assert.equal(states.at(-1), "slow");
+entry.rendered();
+entry.timeout();
+assert.deepEqual(states, ["loading", "slow", "ready"]);
+
+const slowCloth = createVeilEntry(state => states.push(state));
+slowCloth.rendered();
+assert.equal(states.at(-1), "loading");
+slowCloth.timeout();
+assert.equal(states.at(-1), "fallback");
+slowCloth.clothLoaded(true);
+assert.equal(states.at(-1), "fallback");
+slowCloth.rendered();
+assert.equal(states.at(-1), "ready");
+
+const missingCloth = createVeilEntry(state => states.push(state));
+missingCloth.clothLoaded(false);
+missingCloth.rendered();
+assert.equal(states.at(-1), "fallback");
+const failedModel = createVeilEntry(state => states.push(state));
+failedModel.failed();
+failedModel.timeout();
+assert.equal(states.at(-1), "failed");
+const disposed = createVeilEntry(state => states.push(state));
+disposed.dispose();
+disposed.clothLoaded(true);
+disposed.rendered();
+disposed.failed();
+disposed.timeout();
+assert.equal(states.at(-1), "loading");
+assert.deepEqual(states.filter(canWatchVeil), ["ready", "fallback", "ready", "fallback"]);
+
+assert.equal(readVeilPreview("?compare=1"), null);
+assert.equal(readVeilPreview("?bg=veil&pose=1"), null);
+assert.equal(readVeilPreview("?bg=veil&compare=0"), null);
+assert.deepEqual(readVeilPreview("?bg=veil&compare=1&time=Infinity&pose=-1&shot=x&cloth=bad"),
+  { cloth: "curtain", shot: "front", seconds: 2.05, pose: 0 });
+const previewCamera = new THREE.PerspectiveCamera(36, 16 / 9, .1, 80);
+frameVeilPreview(previewCamera, "side_orbit");
+const sidePosition = previewCamera.position.clone();
+for (const cloth of clothModes) {
+  const settings = readVeilPreview(`?bg=veil&compare=1&time=0&pose=.5&shot=side_orbit&cloth=${cloth}`);
+  assert.ok(settings);
+  assert.deepEqual(settings, { cloth, shot: "side_orbit", seconds: 0, pose: .5 });
+  frameVeilPreview(previewCamera, "closeup_pan");
+  assert.equal(previewCamera.fov, 32);
+  frameVeilPreview(previewCamera, settings.shot);
+  assert.equal(previewCamera.fov, 36);
+  assert.ok(previewCamera.position.equals(sidePosition));
+}
+
+// Raw rAF intervals, including stalls longer than the animation dt clamp.
+const frames = createFrameWindow();
+assert.equal(frames.sample(0), undefined);
+for (let i = 1; i <= 18; i++) assert.equal(frames.sample(i * 50), undefined);
+assert.equal(frames.sample(1000), undefined);
+assert.deepEqual(frames.sample(2000), { count: 20, elapsed: 2000, fps: 10, p50: 50, p95: 100 });
+assert.equal(frames.sample(2500), undefined);
+frames.reset();
+assert.equal(frames.sample(60000), undefined);
+assert.equal(frames.sample(60000), undefined);
+for (let i = 1; i < 512; i++) assert.equal(frames.sample(60000 + i), undefined);
+assert.deepEqual(frames.sample(60512), { count: 512, elapsed: 512, fps: 1000, p50: 1, p95: 1 });
+assert.deepEqual(frames.sample(62512), { count: 1, elapsed: 2000, fps: .5, p50: 2000, p95: 2000 });
 
 // The reflection still needs the physical drapes. The defocused plate and
 // the boot shadows must stay out of its render layer.
