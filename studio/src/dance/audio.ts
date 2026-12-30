@@ -33,6 +33,8 @@ export class DanceAudio {
     return this._bpm;
   }
 
+  get isExternal() { return this.customDuration > 0; }
+
   get track(): TrackId {
     return this._track;
   }
@@ -48,14 +50,14 @@ export class DanceAudio {
     if (!this.ctx || !this.source || !this._playing) return;
     // 楽曲は 120 BPM 固定。速度を変えるとピッチも動くが、ダンスとの同期を優先する。
     const now = this.ctx.currentTime;
-    const oldBeats = Math.max(0, ((now - this.anchor) * this.anchorBpm) / 60);
+    const oldBeats = ((now - this.anchor) * this.anchorBpm) / 60;
     const phase = oldBeats % 1;
     const natural = TRACKS[this._track].bpm;
     this.source.playbackRate.setTargetAtTime(bpm / natural, now, 0.05);
-    this.anchor = now - (phase * 60) / bpm;
+    this.anchor = now - (oldBeats * 60) / bpm;
     this.anchorBpm = bpm;
-    this.nextBeatAt = now + ((1 - phase) * 60) / bpm;
-    this.beatCount = (Math.floor(oldBeats) + 1) % 4;
+    this.nextBeatAt = oldBeats < 0 ? this.anchor : now + ((1 - phase) * 60) / bpm;
+    this.beatCount = oldBeats < 0 ? 0 : (Math.floor(oldBeats) + 1) % 4;
   }
 
   setMuted(muted: boolean) {
@@ -107,6 +109,7 @@ export class DanceAudio {
     const startAt = this.ctx.currentTime + 0.08;
     const source = this.ctx.createBufferSource();
     source.buffer = this.buffer;
+    this.customDuration = 0;
     source.loop = true;
     source.loopStart = 0;
     // ループ末尾の MP3 パディングを拍境界で切って、周回ごとのズレを防ぐ

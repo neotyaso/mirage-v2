@@ -1,4 +1,7 @@
 // Run from studio with node --import tsx scripts/testVeilStage.ts
+import { createVeilConcert } from "../src/dance/veilConcert";
+import { DanceAudio } from "../src/dance/audio";
+import { directionAt, scores } from "../src/dance/direction";
 import assert from "node:assert/strict";
 import * as THREE from "three";
 import { addCurtains } from "../src/dance/veilCurtains";
@@ -149,3 +152,68 @@ light.dispose();
 curtains.dispose();
 assert.equal(released, 2);
 console.log("VEIL staging, lighting layers, camera framing and resolution passed");
+
+assert.equal(directionAt("neon", 8, 60)?.shot, "portrait");
+assert.equal(directionAt("neon", 240, 60)?.beat, 0);
+for (const [i, cut] of scores.neon!.entries()) {
+  assert.equal(directionAt("neon", cut.beat, 60)?.index, i);
+  assert.equal(directionAt("neon", cut.beat, 60)?.progress, 0);
+  assert.ok(cut.beat < 240);
+  if (i) assert.ok(cut.beat > scores.neon![i-1].beat);
+}
+for (const aspect of [16/9, 390/844, 1]) {
+  const lens = new THREE.PerspectiveCamera(36, aspect, .1, 80);
+  const view = createStageCamera();
+  const head = new THREE.Vector3(.23, 1.45, .17);
+  const shot = { ...frame, dt: 1/60, head, direction: directionAt("neon", 15, 60) };
+  updateStageCamera(lens, view, shot);
+  lens.updateMatrixWorld(true);
+  assert.equal(view.shot, "portrait");
+  for (const x of [-.103, .103]) for (const y of [-.043, .208]) {
+    const ndc = new THREE.Vector3(x, y, .055).add(head).project(lens);
+    assert.ok(Math.abs(ndc.x) < 1 && Math.abs(ndc.y) < 1);
+  }
+  updateStageCamera(lens, view, { ...shot, direction: undefined });
+  assert.equal(view.shot, "dolly_in");
+  updateStageCamera(lens, view, shot);
+  updateStageCamera(lens, view, { ...shot, fixed: true });
+  assert.equal(view.shot, "front");
+  assert.equal(lens.fov, 36);
+  updateStageCamera(lens, view, { ...shot, reduceMotion: true });
+  assert.equal(view.shot, "front");
+}
+
+// Change tempo mid-shot without rewinding the concert to bar zero.
+const transport = new DanceAudio();
+Object.assign(transport, {
+  ctx: { currentTime: 26.125 }, source: { playbackRate: { setTargetAtTime() {} } }, _playing: true,
+});
+const before = transport.getPhase();
+transport.setBpm(90);
+assert.deepEqual(transport.getPhase(), before);
+console.log("VEIL cut boundaries, tempo, portrait framing and camera overrides passed");
+
+for (const fps of [30, 60, 120]) {
+  const rig = createVeilConcert();
+  function play(first: number, end: number, drop: boolean) {
+    for (let i = 0; i < (end - first) * fps / 2; i++) {
+      const beat = first + i * 2 / fps;
+      rig.update(1/fps, beat, drop, directionAt("neon", beat, 60));
+      assert.ok(rig.wash.toArray().every(Number.isFinite));
+    }
+  }
+  play(24, 32, false);
+  assert.ok(rig.wash.w > .8);
+  assert.ok(rig.wash.z < .01);
+  play(32, 33, true);
+  assert.ok(rig.wash.z > 1 && rig.wash.x > 1);
+  assert.ok(rig.uniforms.landingZ.value < 0);
+  play(33, 36, true);
+  assert.ok(rig.uniforms.landingZ.value > 0);
+  assert.ok(rig.wash.x < 0);
+  play(60, 62, true);
+  assert.ok(rig.wash.z < .01);
+  rig.update(1/fps, 62, false);
+  assert.equal(rig.wash.length(), 0);
+}
+console.log("VEIL dimmer, moving spots, close shots and reset passed at 30/60/120 Hz");

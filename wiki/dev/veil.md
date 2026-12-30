@@ -1,6 +1,6 @@
 # VEIL — 朱の絹
 
-[原案](../../docs/stage-concepts/mirage/veil.png)・[開演](../../docs/stage-concepts/mirage/veil/opening.jpg)・[寄り](../../docs/stage-concepts/mirage/veil/closeup.jpg)・[斜め](../../docs/stage-concepts/mirage/veil/side.jpg)・[縦画面](../../docs/stage-concepts/mirage/veil/portrait.jpg)・[無音動画](../../docs/stage-concepts/mirage/veil/stage.mp4)・[比較ページ](../../docs/stage-concepts/mirage/veil/index.html)
+[原案](../../docs/stage-concepts/mirage/veil.png)・[開演](../../docs/stage-concepts/mirage/veil/opening.jpg)・[寄り](../../docs/stage-concepts/mirage/veil/closeup.jpg)・[斜め](../../docs/stage-concepts/mirage/veil/side.jpg)・[縦画面](../../docs/stage-concepts/mirage/veil/portrait.jpg)・[旧版の無音動画](../../docs/stage-concepts/mirage/veil/stage.mp4)・[比較ページ](../../docs/stage-concepts/mirage/veil/index.html)
 
 開発サーバーの [VEIL](http://localhost:3000/dance?bg=veil) で WATCH VEIL を選択する。マイクは不要。通常の `/dance` は VOID を維持。比較ページはローカルのブラウザで開く。
 
@@ -11,13 +11,31 @@
 | `/dance?bg=veil&cloth=mesh` | 旧版の右手前1枚に3姿勢の補間を適用 |
 | `/dance?bg=veil&cloth=gs` / `&cloth=dense` | 同じ1枚を動的3DGSに置き換える比較用モード |
 
+## 2026-12-30 照明の動きと5つの演技
+
+[本番ビルドの無音動画](../../docs/stage-concepts/mirage/veil/concert.mp4) ・ [19秒の逆光](../../docs/stage-concepts/mirage/veil/spotlight.jpg) ・ [32秒のウインク](../../docs/stage-concepts/mirage/veil/wink.jpg)
+
+- [veilConcert.ts](../../studio/src/dance/veilConcert.ts) は最初の拍からの経過拍数とカットの進行度から、左右3対の向き、開き幅、明るさ、背景の減光を決める。blackout を指定したカットの終盤で光を絞る。中央の2灯はThree.jsのスポットライトと連動し、合流時は手前へ振る。残る4灯は空気と床のシェーダーで近似する。床には光の着地点と視線方向に伸びるハイライトを描く。減動設定では追加の光を消す。
+- 顔に寄る5カットの acting は、伏し目から笑顔になる reveal、片眉を上げる wink、流し目と困り眉の wistful、笑みを引く resolve、最後に目を伏せる farewell。目を先に動かして首と肩を遅らせ、カメラ目線の最中は自動瞬きを弱める。[両目が閉じた原因と対策](face-morphs.md)も参照。
+- 30、60、120Hz相当の時間刻みで光の開閉とリセットを、実モデルで5種の演技をテスト。Chrome本番版の冒頭34秒で微笑み、光の交差、ウインクを確認した。
+
+## 2026-12-30 曲ごとのカメラと照明
+
+[演出表](../../studio/src/dance/direction.ts) の scores に [楽曲](../../studio/src/dance/show.ts) のIDをキーとしてカットを拍順に並べる。beat は最初のダウンビートを0とする。次のカットまたは曲末までが1カット。標準の DANCE ELECTRO は120 BPM、最初の拍は0.987秒。全60小節に26カット、顔の寄りは5回。
+
+- 第8拍から顔に寄り、[伏し目](../../docs/stage-concepts/mirage/veil/down.jpg)から[レンズへ視線を移して微笑む](../../docs/stage-concepts/mirage/veil/lens.jpg)。指定例は `{ beat: 8, shot: "portrait", light: "pearl", look: "down", smile: .56 }`。look は down、side、lens の3種。顔の高さはHeadボーンから計算し、縦画面では横幅を優先する。
+- 第32拍で全身に戻し、[奥の幕に金色の光を走らせる](../../docs/stage-concepts/mirage/veil/drop.jpg)。[舞台照明](../../studio/src/dance/stageScene.ts)の silk、pearl、rouge、gold、dusk で幕の明るさと人物の光を変える。[光の筋](../../studio/src/dance/veilFocus.ts)は奥の幕の描画時に視線と光軸の距離から近似する。新しい床の照明は上記の着地点を参照。
+- [出演者の動き](../../studio/src/dance/veilArtist.ts)は毎フレーム、前回の補正を戻して元の振付を再生してから加える。左右の人差し指から小指までに位相をずらした曲げを加える。腰と両手首の移動と風を3つのばねに入力し、[衣装](../../studio/src/dance/veilCostume.ts)の裾と袖だけを最大19mm以内で変形する。衣装の衝突は計算しない。[顔と髪](face-morphs.md)も参照。
+- 標準VEILの登録曲に適用。正面固定ではカメラを固定し、減動設定では演出表を使わない。外部音源、未設定の曲、生成・学習モーションは通常のカメラへ戻す。冒頭の22秒の無音動画は変更前の記録。
+- ローカルChromeで横1600×900の本番版を約22秒録画。縦390×844はブラウザで終盤まで確認。テストは `pnpm --dir studio test:veil` で拍境界、BPM変更、縦横の画角、骨の復元、服の変位も検証する。
+
 ## 描画と判断
 
 - [旧版](../../docs/stage-concepts/mirage/veil/classic.jpg)では、太い赤い帯が同じ方向に曲がり、反射とつながって液体のように見えた。新版では、上から垂れる幕、裾が風に持ち上がる幕、裏返って光を受ける幕に役割を分ける。原案は構図の参考に使い、実行時は読み込まない。
 - [veilCurtains.ts](../../studio/src/dance/veilCurtains.ts) は正面16:9の構図に合わせ、幕の両端を別々の3次ベジェ曲線で指定する。初期化時に奥行きのあるメッシュを作り、横からのカットと床の反射でも同じ形を使う。ほつれた糸5本は1メッシュにまとめた。
 - [veilWeave.ts](../../studio/src/dance/veilWeave.ts) は256×256の2枚に、法線のXY、粗さ、厚み、染め色、糸の主方向を格納する。約3,800本の短い繊維を含む。[veilSilk.ts](../../studio/src/dance/veilSilk.ts) では [organza.webp](../../studio/public/textures/veil/organza.webp) の濃淡を重ねる。奥の幕は色ごとに透過光を減衰させ、手前の2枚にはワールド空間の細長い光と視線に応じた異方性の光沢を足す。
 - [veilLight.ts](../../studio/src/dance/veilLight.ts) は光源側から見た幕の密度を奥行き4層、384×208に集約して透過影を近似する。[veilFocus.ts](../../studio/src/dance/veilFocus.ts) は奥の幕だけを別に描き、画角に応じた5点のぼかしと光の筋を加える。顔・前景の糸・鏡面にはぼかした背景を使わない。
-- [veilStage.ts](../../studio/src/dance/veilStage.ts) はドロップで幕を開く。減動設定では布の時計を止めて拍の強調を抑える。[camera.ts](../../studio/src/dance/camera.ts) は冒頭6.5秒を正面の全身から始め、ゆっくり近づく。縦画面の全身カットでは腕のために横幅1.69m以上を確保する。
+- [veilStage.ts](../../studio/src/dance/veilStage.ts) はドロップで幕を開く。減動設定では布の時計を止めて拍の強調を抑える。[camera.ts](../../studio/src/dance/camera.ts) は標準曲の冒頭約5秒を正面の全身から始め、ゆっくり近づく。縦画面の全身カットでは腕のために横幅1.69m以上を確保する。
 - [veilLacquer.ts](../../studio/src/dance/veilLacquer.ts) は奥行き2.7mの位置に舞台の後縁を置き、その奥を42cm下げた。768×432の平面反射で靴の周りを鮮明にし、離れると縦にぼかし、横方向の擦れを加える。描画順の競合を避けるため、3DGS頭部は反射の対象外。
 - [veilResolution.ts](../../studio/src/dance/veilResolution.ts) はモデル読み込み後に0.65秒待ち、描画間隔を1.5秒ずつ測る。毎秒48回未満で内部の総画素数を1920×1200、1600×1000、1280×800相当へ段階的に下げる。間隔の95%以上が33.3±1msで毎秒28回以上なら安定した30Hzとみなし、画質を保つ。等倍未満への変更や2段目以降は原則2区間連続の低速を条件とし、毎秒28回未満なら1区間で下げる。等倍未満で毎秒57回以上または安定した30Hzが4区間続いたら、一度だけ等倍を上限に1段戻す。画面サイズ変更で再評価する。
 
@@ -55,7 +73,7 @@ blender -b --factory-startup --python-exit-code 1 -P studio/scripts/bakeVeilClot
 - [人物のテスト](../../studio/scripts/testVeilArtist.mjs) はGLBの衣装76,374頂点の重みと、靴底2,669頂点を検査。4種類のダンスクリップから20Hzで計1,090姿勢を抽出した。低い方の靴底が床から±5mm以内の姿勢は補正を無効にすると12、補正後は1,084。全体の範囲は−1.52〜+35.14mm。開演姿勢の左かかとは+0.78mm、左つま先は+0.00mm、右足は+136.83mm。
 - ローカルChromeで本番ビルドの正面、自動、390×844の縦画面、布データ遮断、減動設定の切り替え、3DGS頭部のオン・オフ、VOIDを確認。鑑賞時のカメラ・マイク取得要求は0回。GPU転送を監視する際は `texImage2D` と `texSubImage2D` の両方を調べる。後者を見落とすと正常に再生されていても未転送と誤判定する。
 - 正面固定の[前の幕](../../docs/stage-concepts/mirage/veil/procedural.jpg)と[今回の幕](../../docs/stage-concepts/mirage/veil/curtains.jpg)は再生約2.05秒、[寄り](../../docs/stage-concepts/mirage/veil/closeup.jpg)と[斜め](../../docs/stage-concepts/mirage/veil/side.jpg)は自動カメラの約9.75秒、約19.2秒。いずれも1671×941、DPR 1。自動カメラの6カットでは各撮影区間の requestAnimationFrame が約58〜60回/秒だった。
-- [無音動画](../../docs/stage-concepts/mirage/veil/stage.mp4)はWebGLキャンバスを1600×900、30fpsで録画した約22秒間（H.264、667フレーム）。開演から寄りへ進み、約13秒で正面固定を選択した。音声トラックは含まない。
+- [旧版の無音動画](../../docs/stage-concepts/mirage/veil/stage.mp4)はWebGLキャンバスを1600×900、30fpsで録画した約22秒間（H.264、667フレーム）。開演から寄りへ進み、約13秒で正面固定を選択した。音声トラックは含まない。
 
 ## 検証 2026-12-26
 

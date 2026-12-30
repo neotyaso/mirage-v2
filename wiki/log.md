@@ -30,3 +30,5 @@
 - 2026-12-26 [Feature/Verify]: [VEIL](dev/veil.md) の幕と反射床を刷新。冒頭の全身構図、横画面の6カット、縦画面、旧版の3DGS比較を確認。[新旧と原案の比較ページ](../docs/stage-concepts/mirage/veil/index.html)を追加。
 - 2026-12-28 [Feature/Verify]: [VEIL](dev/veil.md) の幕8枚にBlenderの布シミュレーションを適用。開演ポーズ、絹の透過光、[3DGS頭部の照明と風](dev/face-morphs.md)、衣装と足元の接地を調整し、本番版で撮影。
 - 2026-12-29 [Verify]: [VEIL](dev/veil.md) の30Hzでの画質維持と[比較ページ](../docs/stage-concepts/mirage/veil/index.html)の4つの画面幅を確認。横・縦の開演カットを高解像度版に更新。
+- 2026-12-30 [Feature/Verify]: [VEIL](dev/veil.md)の標準曲に26カットと5種類の照明を設定。[視線と微笑み](dev/face-morphs.md)、髪・指・衣装の動きを追加し、横画面と縦画面で確認。
+- 2026-12-30 [Feature/Verify]: [VEIL](dev/veil.md)で幕・6本の光・床を連動。顔の寄り5回に演技を指定し、[ウインクで両目が閉じる現象](dev/face-morphs.md)を補正。34秒の本番映像で確認。

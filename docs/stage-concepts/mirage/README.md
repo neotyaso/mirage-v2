@@ -14,7 +14,11 @@ Codex 内蔵の GPT Image で生成した美術案。実機で描画した画像
 
 ![veil](veil.png)
 
-[実機と原案を比較する](veil/index.html) ・ [開演の実画面](veil/opening.jpg) ・ [約22秒の無音動画](veil/stage.mp4) ・ [縦画面](veil/portrait.jpg)
+[34秒のライブ演出](veil/concert.mp4) ・ [逆光と床](veil/spotlight.jpg) ・ [ウインク](veil/wink.jpg)
+
+ブラウザで描画した無音の映像です。17秒から左右の光が中央に集まり、32秒付近で片目を閉じます。
+
+[実機と原案を比較する](veil/index.html) ・ [開演の実画面](veil/opening.jpg) ・ [旧版の約22秒の無音動画](veil/stage.mp4) ・ [縦画面](veil/portrait.jpg)
 
 ![WebGL で描画した VEIL の開演シーン](veil/opening.jpg)
 

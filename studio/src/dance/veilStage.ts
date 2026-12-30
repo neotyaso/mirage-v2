@@ -1,3 +1,5 @@
+import { createVeilConcert } from "./veilConcert";
+import type { Direction } from "./direction";
 import * as THREE from "three";
 import { Reflector } from "three/addons/objects/Reflector.js";
 import type { SectionId } from "./show";
@@ -149,7 +151,8 @@ export function createVeilStage(scene: THREE.Scene, deck: number, camera: THREE.
   const params = new URLSearchParams(location.search);
   const mode = params.get("cloth");
   const useCurtains = mode === null || mode === "curtain";
-  const uniforms = { time, lift, glow, organza: { value: organza } };
+  const rig = createVeilConcert();
+  const uniforms = { ...rig.uniforms, time, lift, glow, organza: { value: organza } };
   const backdrop = new THREE.Mesh(new THREE.SphereGeometry(32, 48, 24), new THREE.ShaderMaterial({
     side: THREE.BackSide, uniforms,
     vertexShader: `varying vec3 ray;
@@ -169,7 +172,7 @@ export function createVeilStage(scene: THREE.Scene, deck: number, camera: THREE.
   const preview = (mode === "mesh" || gaussian) && pose >= 0 && pose <= 1;
   const abort = new AbortController();
   const motion = useCurtains ? createVeilMotion(abort.signal) : undefined;
-  const cue = motion ? { glow, wind: new THREE.Vector3() } : undefined;
+  const cue = motion ? { rig, glow, wind: new THREE.Vector3() } : undefined;
   let weave: ReturnType<typeof addCurtains> | undefined;
   let light: ReturnType<typeof createVeilLight> | undefined;
   let focus: ReturnType<typeof createVeilFocus> | undefined;
@@ -219,7 +222,7 @@ export function createVeilStage(scene: THREE.Scene, deck: number, camera: THREE.
     const apron = createApron();
     stage.add(apron, deckShadow());
     light = createVeilLight(stage);
-    focus = createVeilFocus(stage, [backdrop, apron, ...weave.rear], light.texture);
+    focus = createVeilFocus(stage, [backdrop, apron, ...weave.rear], light.texture, rig);
   } else {
     cuts.forEach((cut, i) => drape(cut, i));
     for (const side of [-1, 1]) {
@@ -229,14 +232,16 @@ export function createVeilStage(scene: THREE.Scene, deck: number, camera: THREE.
     }
   }
   const floor = lacquer(useCurtains);
-  if (useCurtains && floor.material instanceof THREE.ShaderMaterial) floor.material.uniforms.glow = glow;
+  if (useCurtains && floor.material instanceof THREE.ShaderMaterial) {
+    Object.assign(floor.material.uniforms, rig.uniforms, { glow });
+  }
   floor.getReflectionCamera(camera).layers.set(0);
   floor.getReflectionCamera(camera).layers.enable(2);
   stage.add(floor);
   let frozenLight = false;
   return {
     cue,
-    update(dt: number, section: SectionId | null, pulse: number, reduced: boolean) {
+    update(dt: number, section: SectionId | null, pulse: number, reduced: boolean, exposure = 1, beat = 0, direction?: Direction) {
       if (preview) {
         lift.value = .68 * pose;
         panel?.update(0, lift.value, 1);
@@ -245,8 +250,9 @@ export function createVeilStage(scene: THREE.Scene, deck: number, camera: THREE.
       if (!reduced) time.value += dt;
       motion?.update(dt, reduced);
       const drop = !reduced && section === "drop";
+      rig.update(dt, beat, drop, reduced ? undefined : direction);
       lift.value = reduced ? 0 : THREE.MathUtils.damp(lift.value, drop ? .68 : 0, 2, dt);
-      glow.value = reduced ? 1 : THREE.MathUtils.damp(glow.value, (drop ? 1.34 : 1) + pulse * .16, 6, dt);
+      glow.value = reduced ? 1 : THREE.MathUtils.damp(glow.value, (drop ? 1.34 : 1) * exposure + pulse * .16, 6, dt);
       if (cue && motion) {
         const gust = motion.gust(time.value);
         const force = reduced ? 0 : .018 + .039 * gust + .016 * lift.value;

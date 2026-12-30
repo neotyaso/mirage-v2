@@ -1,7 +1,9 @@
 import * as THREE from "three";
+import type { Direction } from "./direction";
 import type { ShowMode } from "./show";
 
 export type CameraShotId =
+  | "portrait"
   | "front"
   | "wide_pull"
   | "closeup_pan"
@@ -27,6 +29,7 @@ export type StageCameraState = {
   shotElapsed: number;
   sideSign: number;
   wasDancing: boolean;
+  scored: boolean;
   pos: THREE.Vector3;
   look: THREE.Vector3;
   initialized: boolean;
@@ -39,6 +42,7 @@ export function createStageCamera(): StageCameraState {
     shotElapsed: 0,
     sideSign: 1,
     wasDancing: false,
+    scored: false,
     pos: new THREE.Vector3(0, 1.62, 4.2),
     look: new THREE.Vector3(0, 1.05, 0),
     initialized: false,
@@ -59,6 +63,8 @@ export function updateStageCamera(
   params: {
     dt: number;
     mode: ShowMode;
+    direction?: Direction;
+    head?: THREE.Vector3;
     fixed: boolean;
     reduceMotion: boolean;
     baseRadius: number;
@@ -73,8 +79,12 @@ export function updateStageCamera(
   const { dt, mode, fixed, reduceMotion, baseRadius, introEase, pulse, targetX, targetY, targetZ } = params;
   const dancing = mode === "dance" && !fixed && !reduceMotion;
 
+  const previous = state.shot;
+  const cue = dancing ? params.direction : undefined;
   // ダンス開始・終了の切り替わり
-  if (dancing && !state.wasDancing) {
+  const leaving = state.scored && !cue;
+  state.scored = !!cue;
+  if (dancing && (!state.wasDancing || leaving)) {
     state.shotIndex = 0;
     state.shot = DANCE_SHOTS[0];
     state.shotElapsed = 0;
@@ -85,8 +95,14 @@ export function updateStageCamera(
   }
   state.wasDancing = dancing;
 
-  let cutSnap = false;
-  if (dancing) {
+  let cutSnap = leaving;
+  if (cue) {
+    state.shot = cue.shot === "portrait" && !params.head ? "closeup_pan" : cue.shot;
+    cutSnap = previous !== state.shot || state.shotIndex !== cue.index;
+    state.shotIndex = cue.index;
+    state.sideSign = cue.index % 2 ? -1 : 1;
+    state.shotElapsed = 0;
+  } else if (dancing) {
     state.shotElapsed += dt;
     if (state.shotElapsed >= SHOT_DURATION) {
       advanceCameraShot(state);
@@ -95,7 +111,7 @@ export function updateStageCamera(
   }
 
   // ショット内の進行度 (0..1)
-  const u = Math.min(1, state.shotElapsed / SHOT_DURATION);
+  const u = cue?.progress ?? Math.min(1, state.shotElapsed / SHOT_DURATION);
   const smoothU = u * u * (3 - 2 * u);
   const s = state.sideSign;
   const introOffset = (1 - introEase) * 1.8;
@@ -206,18 +222,28 @@ export function updateStageCamera(
   );
   const desiredLook = new THREE.Vector3(targetX, lookY + targetY * 0.4, targetZ);
 
+  const portrait = state.shot === "portrait" && params.head;
+  if (portrait) {
+    fov = 22;
+    const height = Math.max(.38 - .056 * smoothU, .278 / camera.aspect);
+    radius = height / (2 * Math.tan(THREE.MathUtils.degToRad(fov / 2)));
+    angle = s * (.21 - .26 * smoothU);
+    desiredLook.copy(portrait).add(new THREE.Vector3(0, .077, .046));
+    desiredPos.set(Math.sin(angle) * radius, .033, Math.cos(angle) * radius).add(desiredLook);
+  }
+
   if (!state.initialized || cutSnap) {
     // 音楽番組のスイッチャー切替時はズバッとカット
     state.pos.copy(desiredPos);
     state.look.copy(desiredLook);
     state.initialized = true;
   } else {
-    const k = 1 - Math.exp(-(dancing ? 7 : 5) * dt);
+    const k = 1 - Math.exp(-(portrait ? 24 : dancing ? 7 : 5) * dt);
     state.pos.lerp(desiredPos, k);
     state.look.lerp(desiredLook, k);
   }
 
-  if (Math.abs(camera.fov - fov) > 0.05) {
+  if (cutSnap || Math.abs(camera.fov - fov) > 0.05) {
     camera.fov = cutSnap ? fov : THREE.MathUtils.lerp(camera.fov, fov, 1 - Math.exp(-6 * dt));
     camera.updateProjectionMatrix();
   }

@@ -1,9 +1,10 @@
 import * as THREE from "three";
+import { concertGLSL, createVeilConcert } from "./veilConcert";
 import { throughSilk } from "./veilLight";
 
 // Render only the far cloth, apron and sky into this plate. Neither the
 // transparent Spark head nor the foreground threads enter the blur kernel.
-export function createVeilFocus(stage: THREE.Group, rear: THREE.Mesh[], light: THREE.Texture) {
+export function createVeilFocus(stage: THREE.Group, rear: THREE.Mesh[], light: THREE.Texture, rig = createVeilConcert()) {
   const plate = new THREE.WebGLRenderTarget(1, 1, {
     type: THREE.HalfFloatType, depthBuffer: false,
   });
@@ -11,9 +12,11 @@ export function createVeilFocus(stage: THREE.Group, rear: THREE.Mesh[], light: T
   const size = new THREE.Vector2();
   const rays = new THREE.Matrix4();
   const spread = new THREE.Vector2();
+
   const screen = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
     transparent: true, depthWrite: false,
     uniforms: {
+      ...rig.uniforms,
       backgroundPlate: { value: plate.texture },
       curtainLight: { value: light },
       rays: { value: rays }, spread: { value: spread },
@@ -33,6 +36,23 @@ export function createVeilFocus(stage: THREE.Group, rear: THREE.Mesh[], light: T
       ${throughSilk}
       uniform sampler2D backgroundPlate;
       uniform vec2 spread;
+      ${concertGLSL}
+      // Closest approach between the view ray and a tapered shaft in stage space.
+      float shaftLight(vec3 ray, float side, float lane) {
+        vec3 offset = cameraPosition - lamp(side, lane);
+        vec3 axis = normalize(landing(side, lane) - lamp(side, lane));
+        float alignment = dot(ray, axis);
+        float t = (alignment * dot(offset, axis) - dot(offset, ray))
+          / max(.001, 1. - alignment * alignment);
+        vec3 q = offset + t * ray;
+        float depth = max(0., dot(q, axis));
+        vec3 delta = q - depth * axis;
+        float width = (.031 + .036 * depth) * (1. - .58 * abs(lane));
+        float beam = profile(dot(delta,delta) / (width*width), lane);
+        float altitude = cameraPosition.y + t * ray.y;
+        return beam * smoothstep(0., .5, t) * smoothstep(.04, .42, altitude)
+          * smoothstep(0., .8, depth) * (.52 + .48 * smoothstep(.1, 2., altitude));
+      }
       varying vec2 st;
       varying vec3 look;
       void main() {
@@ -61,6 +81,13 @@ export function createVeilFocus(stage: THREE.Group, rear: THREE.Mesh[], light: T
         float spill = exp(-dot(falloff, falloff) - 1.5 * occlusion(cameraPosition + along));
         float relief = smoothstep(.09, .87, color.r);
         color += vec3(.68, .141, .065) * spill * (.12 + .88 * relief);
+        if (wash.z > .001) {
+          float shafts = 0.;
+          for (int i = -1; i <= 1; ++i) {
+            shafts += shaftLight(dir, -1., float(i)) + shaftLight(dir, 1., float(i));
+          }
+          color += (gel + .055) * (1.68 * shafts * wash.z);
+        }
         gl_FragColor = vec4(color, 1.);
       }
     `,

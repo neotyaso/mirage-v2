@@ -17,6 +17,8 @@ const { loadMixamoRig } = await import("../src/dance/mixamo.ts");
 const { createVeilContact } = await import("../src/dance/veilContact.ts");
 const { dressForVeil } = await import("../src/dance/veilCostume.ts");
 const { createVeilOpening, VEIL_POSE_HOLD } = await import("../src/dance/veilOpening.ts");
+const { createVeilArtist } = await import("../src/dance/veilArtist.ts");
+const { scores } = await import("../src/dance/direction.ts");
 hook.deregister();
 
 const asset = path => readFile(new URL("../public" + path, import.meta.url));
@@ -44,7 +46,41 @@ const scene = new THREE.Scene(), root = new THREE.Group(), deck = .14;
 scene.add(root);
 root.position.y = deck;
 root.add(rig.model);
-dressForVeil(rig.model);
+const fabric = Array.from({ length: 3 }, () => new THREE.Vector3());
+dressForVeil(rig.model, fabric);
+const artist = createVeilArtist(rig.model, fabric);
+assert.ok(artist);
+const lens = new THREE.PerspectiveCamera();
+lens.position.set(.2, 1.7, 1);
+const tracked = ["Neck", "Head", "LeftHandRing2"].map(name => rig.model.getObjectByName("mixamorig"+name));
+const original = tracked.map(b => b.quaternion.clone());
+for (let i = 0; i < 60; i++) {
+  const gaze = artist.update(1/60, lens, i/30, new THREE.Vector3(-.08,0,0),
+    { look: "down", progress: i/60, smile: .56 });
+  if (i === 0) assert.ok(gaze.lower > .3 && gaze.smile === 0);
+  if (i === 59) {
+    assert.equal(gaze.smile, .56);
+    assert.ok(fabric.every(v => v.length() > .005 && v.length() <= .0191));
+    tracked.forEach((b,j) => assert.ok(!b.quaternion.equals(original[j])));
+  }
+  artist.restore();
+  tracked.forEach((b,j) => assert.ok(b.quaternion.equals(original[j])));
+}
+artist.update(1/60, lens, 0, new THREE.Vector3());
+assert.ok(fabric.every(v => v.length() === 0));
+const portraits = scores.neon.filter(c => c.acting);
+assert.equal(portraits.length, 5);
+for (const cut of portraits) {
+  for (let i = 0; i <= 100; ++i) {
+    const gaze = artist.update(1/60, lens, cut.beat + i/25, new THREE.Vector3(), { ...cut, progress: i/100 });
+    assert.ok(Object.values(gaze).every(Number.isFinite));
+    if (i === 50) assert.equal(gaze.wink, cut.acting === "wink" ? 1 : 0);
+    if (i === 100 && cut.acting === "resolve") assert.equal(gaze.focus, 1);
+    if (i === 100 && cut.acting === "farewell") assert.ok(gaze.lower > .2);
+    if (i === 50 && cut.acting === "wistful") assert.ok(gaze.brow < 0);
+    artist.restore();
+  }
+}
 const body = rig.model.getObjectByName("Mirage_Body");
 assert.ok(body instanceof THREE.SkinnedMesh);
 assert.ok(body.material instanceof THREE.MeshPhysicalMaterial);

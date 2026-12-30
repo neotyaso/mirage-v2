@@ -25,6 +25,10 @@ export interface HybridExpressionInput {
   dancing?: boolean;
   /** 再生位置（拍単位、小数部は拍の位相）。無音のプレビューは内部時計を使う。 */
   danceBeat?: number;
+  gaze?: {
+    x: number; y: number; lower: number; smile: number;
+    wink: number; lock: number; brow: number; focus: number; part: number;
+  };
   /** 曲スタイルに応じた表情トーン（既定 "cool": クール＆色気寄り） */
   danceMood?: HybridDanceMood;
   /** 曲エネルギー 0..1 */
@@ -683,6 +687,20 @@ export function createHybrid3dgsHead(params: {
         weights.eyeBlinkLeft = Math.max(weights.eyeBlinkLeft ?? 0, clamp01(dWinkL * 0.92));
         weights.eyeBlinkRight = 0;
       }
+      const cue = expr.gaze;
+      if (cue && smoothedAudio < .025 && surp < .18) {
+        weights.smile = Math.max(.06, cue.smile, smoothedSmile);
+        const lid = Math.max(blinkW * blinkScale * (1 - cue.lock), cue.lower);
+        weights.eyeBlinkLeft = Math.max(lid, cue.wink * .88);
+        weights.eyeBlinkRight = lid;
+        weights.browFurrow = .46 * cue.focus;
+        weights.browInnerUp = (.11 + cue.smile * .25) * (1 - cue.focus);
+        weights.browRaiseRight = Math.max(0, cue.brow);
+        weights.browRaiseLeft = .24 * weights.browRaiseRight;
+        weights.browSad = Math.max(0, -cue.brow);
+        weights.jawOpen = Math.max(weights.jawOpen ?? 0, cue.part);
+        dSing = 0;
+      }
       // Gemini 発話中でなければビート連動の自然な息遣い・口ずさみを加算（安全上限で口元崩れゼロ）
       if (smoothedAudio <= 0.025 && surp <= 0.18 && dSing > 0.02) {
         const singGate = 0.5 + 0.5 * Math.sin(beat * Math.PI);
@@ -752,17 +770,28 @@ export function createHybrid3dgsHead(params: {
     workColor.set(baseColor);
     workOpacity.set(baseOpacity);
 
+    // Both exported blink targets affect BOTH eyes. Preserve the equal-weight
+    // blink exactly, and localise only the asymmetric part of a stage wink.
+    const common = Math.min(weights.eyeBlinkLeft ?? 0, weights.eyeBlinkRight ?? 0);
+    const leftLid = THREE.MathUtils.lerp(common, weights.eyeBlinkLeft ?? 0, .62);
+    const rightLid = THREE.MathUtils.lerp(common, weights.eyeBlinkRight ?? 0, .62);
+    const splitLids = params.portrait && morphRt.targets.eyeBlinkLeft && morphRt.targets.eyeBlinkRight
+      && Math.abs(leftLid - rightLid) > .001;
     // A. FLAME 表情モーフ差分を加算（位置＋色＋不透明度）
     for (const name of Object.keys(targets)) {
-      const w = weights[name] ?? 0;
-      morphRt.lastWeights[name] = w;
-      if (w <= 0.003) continue;
+      const weight = weights[name] ?? 0;
+      morphRt.lastWeights[name] = weight;
+      const split = splitLids && (name === "eyeBlinkLeft" || name === "eyeBlinkRight");
+      if (!split && weight <= .003) continue;
       const { offset, count } = targets[name];
       const end = offset + count;
       for (let i = offset; i < end; i++) {
         const slot = entrySlots[i];
         const p3 = slot * 3;
         const d3 = i * 3;
+        const w = split ? THREE.MathUtils.lerp(
+          rightLid, leftLid, THREE.MathUtils.smoothstep(basePos[p3], -.012, .012),
+        ) : weight;
         workPos[p3] += entryDxyz[d3] * w;
         workPos[p3 + 1] += entryDxyz[d3 + 1] * w;
         workPos[p3 + 2] += entryDxyz[d3 + 2] * w;
@@ -877,7 +906,7 @@ export function createHybrid3dgsHead(params: {
       syncTransform();
       applyExpressionsAndHair(expr);
       if (portraitLight && headHost.visible) {
-        portraitLight.update(headHost, tipWind);
+        portraitLight.update(headHost, tipWind, expr?.gaze);
         splatObj?.updateVersion();
       }
     },

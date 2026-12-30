@@ -1,3 +1,4 @@
+import { concertGLSL } from "./veilConcert";
 import * as THREE from "three";
 
 // The reflector has a custom shader. Receive the existing shadow map on a
@@ -66,6 +67,7 @@ export function createApron() {
 // A finite deck with a brushed finish. Use the same reflection pass as the
 // legacy stage, so the live dancer and the moving cloth share the same light.
 export const brushedLacquer = `
+  ${concertGLSL}
   uniform sampler2D tDiffuse;
   uniform float glow;
   varying vec4 projected;
@@ -114,6 +116,22 @@ export const brushedLacquer = `
     lacquer *= (.57 + .43 * fade) * (1. + .43 * brush + .18 * scratch + .19 * streaks);
     lacquer *= .55 + .45 * mix(footprint, 1., rough);
     lacquer += vec3(.016,.005,.003) + vec3(.018,.002,.001) * footprint;
+    lacquer *= 1. - .68 * wash.w;
+    if (wash.z > .001) {
+      float spots = 0.;
+      for (int pair = 0; pair < 2; ++pair) {
+        float side = float(pair) * 2. - 1.;
+        for (int i = -1; i <= 1; ++i) {
+          float lane = float(i);
+          vec2 offset = surface - landing(side, lane).xz * vec2(1., -1.);
+          float radius = .32 - .16 * abs(lane);
+          vec2 drag = vec2(dot(offset, vec2(view.y, -view.x)) + .042 * brush, dot(offset, view));
+          spots += profile(dot(offset, offset)/(radius*radius), lane);
+          spots += .41 * exp(-pow(abs(drag.x / (.63*radius)), 2.) - .46 * abs(drag.y));
+        }
+      }
+      lacquer += gel * wash.z * spots * (.8 + .36 * scratch + .28 * brush) * (.2 + .8 * footprint);
+    }
     float lip = 2.7 - surface.y + .036 * brush;
     lacquer *= .48 + .52 * smoothstep(.0,.29,lip);
     lacquer += vec3(.18,.032,.011) * pool(lip - .095,.028) * glints;

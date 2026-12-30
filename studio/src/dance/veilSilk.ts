@@ -73,6 +73,8 @@ export const curtainFragment = `
   ${throughSilk}
   uniform sampler2D organza, silkSurface, silkFibre;
   uniform float density, sheen, seed, glow;
+  uniform vec4 wash;
+  uniform vec3 gel;
   uniform vec3 rake;
   varying vec2 st;
   varying vec2 grainUV;
@@ -153,7 +155,8 @@ export const curtainFragment = `
       light *= mix(1., 2.07, smoothstep(1.55, 2.38, world.y));
       vec3 silk = vec3(.086, .003, .001) + dye.rgb * vec3(.89, .72, .87) * light;
       silk += vec3(.29, .039, .012) * spec * light * (.48 + grazing);
-      silk *= mix(.57, 1., backlight);
+      silk *= mix(.57, 1., backlight) * (1. - .83 * wash.w);
+      silk += gel * (.24 * wash.z * spec * grazing * light);
       float alpha = min(.97, 1. - exp(-1.72 * weight) + .1 * hem);
       alpha *= 1. - .66 * smoothstep(.6, .77, st.y);
       alpha *= 1. - smoothstep(.91, 1., st.y);
@@ -190,6 +193,8 @@ export const threadFragment = `
 `;
 
 export const curtainBackdrop = `
+  uniform vec4 wash;
+  uniform vec3 gel;
   varying vec3 ray;
   uniform float glow;
   uniform sampler2D organza;
@@ -202,6 +207,8 @@ export const curtainBackdrop = `
     float gauze = texture2D(organza, vec2(d.y * .48, azimuth * 1.36)).r - .65;
     vec3 wall = mix(vec3(.77,.063,.024), vec3(1.57,.269,.115), sun);
     wall *= (1. + .46 * gauze + .045 * sin(azimuth * 87.)) * min(glow,1.16);
+    wall *= 1. - .96 * wash.w;
+    wall += gel * (sun * .3 * wash.z);
     gl_FragColor = vec4(wall, 1.);
   }
 `;

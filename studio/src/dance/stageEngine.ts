@@ -1,6 +1,8 @@
 import { learnDance, type LearnedStream } from "./learnDance";
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { directionAt } from "./direction";
+import { createVeilArtist } from "./veilArtist";
 import { DanceAudio } from "./audio";
 import { createStageCamera, updateStageCamera } from "./camera";
 import { createStageScene } from "./stageScene";
@@ -272,6 +274,7 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
   };
 
   // 既定は MIRAGE オリジナル (mirage_final.glb) / ?avatar=michelle / ?avatar=robot / ?avatar=vrm
+  let artist: ReturnType<typeof createVeilArtist>;
   let hybridHead: Hybrid3dgsHeadController | null = null;
   let alignBoots: ReturnType<typeof createVeilContact> = null;
   let opening: ReturnType<typeof createVeilOpening> | null = null;
@@ -284,7 +287,11 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
         robotRoot.add(rig.model);
         mirageExpr = createMirageExpressionController(rig.model);
         if (!charDef) {
-          if (portrait) dressForVeil(rig.model);
+          if (portrait) {
+            const fabric = Array.from({ length: 3 }, () => new THREE.Vector3());
+            dressForVeil(rig.model, fabric);
+            artist = createVeilArtist(rig.model, fabric);
+          }
           if (portrait && (startedAt < 0 || performance.now() / 1000 - startedAt < VEIL_POSE_HOLD)) {
             opening = createVeilOpening(rig);
           }
@@ -693,6 +700,7 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
     const elapsed = startedAt < 0 ? 0 : Math.max(0, nowMs / 1000 - startedAt);
     const openingWeight = opening?.(elapsed) ?? 0;
     if (openingWeight === 0) opening = null;
+    artist?.restore();
     mixer?.update(dt);
     // 生成モーションの前進・横移動・上下移動（ジャンプ）を robotRoot へ反映
     if (generatedRoot && generatedAction) {
@@ -754,11 +762,15 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
     const section = rhythm.playing ? sectionAtBar(TRACKS[audio.track], rhythm.bar) : null;
     const beat = rhythm.bar * 4 + rhythm.beat + rhythm.phase;
 
+    const direction = portrait && rhythm.playing && !audio.isExternal
+      && mode === "dance" && !reduceMotion && !learnedStream && !generatedPlaying
+      ? directionAt(audio.track, beat, TRACKS[audio.track].bars) : undefined;
     const intro = Math.min(1, elapsed / 1.6);
     const ease = 1 - Math.pow(1 - intro, 3);
     updateStageCamera(camera, stageCam, {
       dt,
       mode,
+      direction, head: artist?.position(),
       fixed: camFixedRef.current,
       reduceMotion,
       baseRadius,
@@ -770,12 +782,14 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
       targetZ: stageZ,
     });
 
-    updateLights(dt, section, beat, pulse, reduceMotion);
+    updateLights(dt, section, beat, pulse, reduceMotion, direction);
     if (portrait && openingWeight && !reduceMotion) {
       portrait.wind.x -= .182 * openingWeight;
       portrait.wind.y += .049 * openingWeight;
     }
+    const gaze = portrait && artist?.update(dt, camera, beat, portrait.wind, direction);
     hybridHead?.update({
+      gaze,
       audioLevel: geminiOutLevelRef.current,
       smile: f.presentRef.current ? f.expressionRef.current.smile : 0,
       surprised: f.presentRef.current ? f.expressionRef.current.surprised : 0,

@@ -137,7 +137,7 @@ function fitCuffs(body: THREE.SkinnedMesh) {
 
 // The GLB uses one material for the dress, sleeves and boots. Work in
 // pre-skinning coordinates so the ribs follow the costume through turns.
-function stageFabric(source: THREE.MeshStandardMaterial) {
+function stageFabric(source: THREE.MeshStandardMaterial, fabric: THREE.Vector3[]) {
   const cloth = new THREE.MeshPhysicalMaterial({
     name: source.name, side: THREE.DoubleSide,
     map: source.map, normalMap: source.normalMap, normalScale: source.normalScale,
@@ -147,9 +147,18 @@ function stageFabric(source: THREE.MeshStandardMaterial) {
   });
   cloth.onBeforeCompile = shader => {
     const bind = "varying vec3 garment;\n";
-    shader.vertexShader = bind + shader.vertexShader.replace("#include <begin_vertex>", `
+    shader.uniforms.veilSway = { value: fabric };
+    shader.vertexShader = "uniform vec3 veilSway[3];\n" + bind + shader.vertexShader.replace("#include <begin_vertex>", `
       #include <begin_vertex>
       garment = position;
+    `).replace("#include <skinning_vertex>", `
+      #include <skinning_vertex>
+      float span = abs(garment.x);
+      float hem = smoothstep(.706, .75, garment.y) * (1. - smoothstep(.76, .89, garment.y))
+        * smoothstep(.054, .088, length(garment.xz));
+      float sleeve = smoothstep(.26, .49, span) * (1. - smoothstep(.49, .584, span));
+      vec3 drift = hem * veilSway[0] + sleeve * .46 * (garment.x > 0. ? veilSway[1] : veilSway[2]);
+      transformed += transpose(mat3(modelMatrix)) * drift;
     `);
     shader.fragmentShader = bind + shader.fragmentShader
       .replace("#include <metalnessmap_fragment>", `
@@ -194,14 +203,14 @@ function stageFabric(source: THREE.MeshStandardMaterial) {
   return cloth;
 }
 
-export function dressForVeil(model: THREE.Object3D) {
+export function dressForVeil(model: THREE.Object3D, fabric = Array.from({ length: 3 }, () => new THREE.Vector3())) {
   const body = model.getObjectByName("Mirage_Body");
   if (!(body instanceof THREE.SkinnedMesh)) return;
   fitVeilCostume(body);
   fitCuffs(body);
   if (body.material instanceof THREE.MeshStandardMaterial) {
     const original = body.material;
-    body.material = stageFabric(original);
+    body.material = stageFabric(original, fabric);
     original.dispose();
   }
   model.traverse(mesh => {
