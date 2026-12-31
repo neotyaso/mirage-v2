@@ -1,4 +1,26 @@
 import type { TrackSection } from "./show";
+import {
+  ANALYSIS_HZ,
+  estimateBarAccents,
+  estimateBeatGrid,
+  extractBandFeatures,
+} from "./onsetDetection";
+import {
+  analyseMusicStructure,
+  type RecurringSectionSummary,
+  type StructureBarInput,
+} from "./musicStructure";
+
+export type MusicRecurringSection = RecurringSectionSummary;
+
+export type MusicAnalysisSummary = {
+  /** Overall confidence of bar-resolution low/high transient accent estimates (0..1). */
+  accentConfidence: number;
+  /** Overall confidence of recurring energetic section / structure estimates (0..1). */
+  structureConfidence: number;
+  /** Track-level transient/amplitude signal quality (0..1); near 0 for silence and steady noise. */
+  signalQuality: number;
+};
 
 export type MusicBar = TrackSection & {
   vocal: number;
@@ -6,14 +28,32 @@ export type MusicBar = TrackSection & {
   brightness: number;
   change: number;
   chorus: boolean;
+  /** Normalized low-band transient accent strength (0..1), e.g., kick or bass attack. */
+  lowAccent?: number;
+  /** Normalized high-band transient accent strength (0..1), e.g., snare, hi-hat, or clap. */
+  highAccent?: number;
+  /** Confidence of this bar's low/high transient accent estimates (0..1). */
+  accentConfidence?: number;
+  /** Bar-level recurring energetic match strength (0..1). */
+  recurrence?: number;
+  /** True when this bar belongs to a detected recurring energetic section. */
+  recurringEnergetic?: boolean;
+  /** Confidence of this bar's section and recurrence classification (0..1). */
+  sectionConfidence?: number;
 };
+
 export type MusicMap = {
   bpm: number;
   firstBeat: number;
   duration: number;
   confidence: number;
   bars: MusicBar[];
+  /** Detected recurring energetic sections at bar resolution. */
+  recurringSections?: MusicRecurringSection[];
+  /** Aggregate confidence and signal quality summary for additive analysis fields. */
+  analysis?: MusicAnalysisSummary;
 };
+
 export type Samples = {
   pcm: Float32Array;
   rate: number;
@@ -22,7 +62,6 @@ export type Samples = {
 };
 
 const limit = (x: number) => Math.max(0, Math.min(1, x));
-const hz = 100;
 
 // Integrate both channels before decimation; only transfer an analysis copy.
 export function samplesOf(buffer: AudioBuffer): Samples {
@@ -38,139 +77,98 @@ export function samplesOf(buffer: AudioBuffer): Samples {
   return { pcm, rate: buffer.sampleRate / step, duration: buffer.duration };
 }
 
-function grid(flux: Float32Array) {
-  let period = 50, best = 0;
-  // Normalised onset correlation. Refine the winning lag between 10 ms bins.
-  function score(lag: number) {
-    let cross = 0, a = 0, b = 0;
-    for (let i = lag; i < flux.length; ++i) {
-      cross += flux[i]*flux[i-lag];
-      a += flux[i]**2;
-      b += flux[i-lag]**2;
-    }
-    return cross / Math.sqrt(a*b + 1e-10);
-  }
-  for (let lag = 33; lag <= 85; lag++) {
-    const value = (score(lag) + .46 * score(2*lag)) * (1 - .17 * Math.abs(Math.log(lag / 50)));
-    if (value > best) { period = lag; best = value; }
-  }
-  if (best < .055) return { bpm: 120, firstBeat: 0, confidence: 0 };
-  let bpm = 6000 / period, phase = 0, maximum = 0;
-  const histogram = new Float64Array(96);
-  for (let q = Math.round(bpm*10) - 32; q <= Math.round(60000/period) + 32; q++) {
-    const lag = 60000/q;
-    histogram.fill(0);
-    for (let i = 0; i < flux.length; i++) histogram[Math.floor((i % lag)/lag * 96)] += flux[i];
-    for (let i = 0; i < 96; i++) {
-      let total = 0;
-      for (let d = -4; d <= 4; d++) total += (5 - Math.abs(d))*histogram[(i+d+96)%96];
-      if (total > maximum) { maximum = total; bpm = q/10; phase = (i+.5)*lag/96; }
-    }
-  }
-  const lag = 6000/bpm;
-  if (phase > lag - 2) phase = 0;
-  // Choose a plausible downbeat from accents across the entire recording.
-  const accent = [0, 0, 0, 0];
-  for (let i = 0; i < flux.length; i++) {
-    const beat = Math.round((i-phase)/lag);
-    if (beat >= 0 && Math.abs(i-phase-beat*lag) < 4) accent[beat%4] += flux[i];
-  }
-  const peak = Math.max(...accent);
-  const offset = accent.findIndex(v => v >= .93 * peak);
-  return { bpm, firstBeat: (phase + lag * offset)/hz, confidence: limit(best/1.46) };
-}
-
 export function analyseMusic({ pcm, rate, duration, gridOverride }: Samples): MusicMap {
-  const count = Math.ceil(duration * hz);
-  const flux = new Float32Array(count), level = new Float32Array(count);
-  const bass = new Float32Array(count), bright = new Float32Array(count), voice = new Float32Array(count);
-  const low = 1 - Math.exp(-2*Math.PI*155/rate), high = 1 - Math.exp(-2*Math.PI*2450/rate);
-  let lo = 0, hi = 0, lastLow = 0, lastHigh = 0, lastMid = 0;
-  for (let i = 0; i < count; i++) {
-    const from = Math.floor(i*rate/hz), end = Math.min(pcm.length, Math.floor((i+1)*rate/hz));
-    let a = 0, b = 0, c = 0;
-    for (let j = from; j < end; j++) {
-      lo += low*(pcm[j]-lo);
-      hi += high*(pcm[j]-hi);
-      a += lo*lo; b += (hi-lo)**2; c += (pcm[j]-hi)**2;
-    }
-    a = Math.sqrt(a); b = Math.sqrt(b); c = Math.sqrt(c);
-    const total = a+b+c+1e-7;
-    level[i] = Math.log1p(10*(a+b+c));
-    bass[i] = a/total;
-    bright[i] = c/total;
-    flux[i] = Math.max(0,a-lastLow)*1.6 + Math.max(0,b-lastMid) + Math.max(0,c-lastHigh);
-    lastLow = a; lastMid = b; lastHigh = c;
-    // A sustained periodic mid-band is evidence of voice, also possible with a lead synth.
-    if (i%4 === 0 && b > .045 && b/total > .36 && from > rate/20) {
-      let periodic = 0;
-      for (let lag = Math.floor(rate/440); lag <= rate/90; lag += 2) {
-        let dot = 0, norm = 1e-8;
-        for (let j = from; j > from - rate*.028; j -= 3) {
-          const x = pcm[j]-pcm[j-5], y = pcm[j-lag]-pcm[j-lag-5];
-          dot += 2*x*y; norm += x*x+y*y;
-        }
-        periodic = Math.max(periodic, dot/norm);
-      }
-      voice[i] = limit((periodic-.28)*2) * limit((b/total-.32)*3);
-    }
-  }
-  const timing = gridOverride ?? grid(flux);
-  const length = 240/timing.bpm;
-  const bars: MusicBar[] = [];
-  const num = Math.max(1, Math.ceil((duration-timing.firstBeat)/length));
+  const features = extractBandFeatures(pcm, rate, duration);
+  const timing = gridOverride ?? estimateBeatGrid(features);
+  const safeBpm = Number.isFinite(timing.bpm) && timing.bpm > 0 ? timing.bpm : 120;
+  const safeFirstBeat = Number.isFinite(timing.firstBeat) && timing.firstBeat >= 0 ? timing.firstBeat : 0;
+  const grid = {
+    bpm: safeBpm,
+    firstBeat: safeFirstBeat,
+    confidence: limit(timing.confidence),
+  };
+
+  const length = 240 / grid.bpm;
+  const num = Math.max(1, Math.ceil(Math.max(0, features.duration - grid.firstBeat) / length));
+  const { level, bass, bright, voice, count } = features;
+
   const sorted = level.slice().sort();
-  const floor = (sorted[Math.floor(count*.12)] || 0)*.82;
-  const ceiling = Math.max(sorted[Math.floor(count*.94)] || 0, .5 * (sorted[count-1] || 0));
+  const p12 = sorted[Math.floor(count * 0.12)] || 0;
+  const p94 = sorted[Math.floor(count * 0.94)] || 0;
+  const dynamicRange = Math.max(0, p94 - p12);
+  const floor = p12 * 0.82;
+  const ceiling = Math.max(p94, 0.5 * (sorted[count - 1] || 0));
+  const nearSilent = features.rmsPeak < 0.004;
+
+  const accentResult = estimateBarAccents(features, grid, num);
+  const barInputs: StructureBarInput[] = [];
+
   for (let i = 0; i < num; i++) {
-    const start = Math.floor((timing.firstBeat + i*length)*hz), end = Math.min(count, Math.floor(start + length*hz));
+    const start = Math.max(0, Math.floor((grid.firstBeat + i * length) * ANALYSIS_HZ));
+    const end = Math.min(count, Math.floor(start + length * ANALYSIS_HZ));
     const mean = (xs: Float32Array) => {
+      if (end <= start) return 0;
       let sum = 0;
       for (let t = start; t < end; t++) sum += xs[t];
-      return sum/Math.max(1, end-start);
+      return sum / (end - start);
     };
-    const energy = limit((mean(level)-floor)/Math.max(.1, ceiling-floor));
-    bars.push({ startBar: i, energy, style: "chill", id: "intro", brightness: mean(bright),
-      bass: mean(bass), vocal: limit(4*mean(voice)), change: energy - (bars[i-1]?.energy ?? energy), chorus: false });
+    const rawEnergy = nearSilent ? 0 : limit((mean(level) - floor) / Math.max(0.1, ceiling - floor));
+    const energy = rawEnergy;
+    const prevEnergy = barInputs[i - 1]?.energy ?? energy;
+    const barAcc = accentResult.bars[i];
+    barInputs.push({
+      startBar: i,
+      energy,
+      brightness: nearSilent ? 0 : mean(bright),
+      bass: nearSilent ? 0 : mean(bass),
+      vocal: nearSilent ? 0 : limit(4 * mean(voice)),
+      change: energy - prevEnergy,
+      lowAccent: barAcc.lowAccent,
+      highAccent: barAcc.highAccent,
+      accentConfidence: barAcc.accentConfidence,
+    });
   }
-  // Match repeated four-bar phrases by dynamics and timbre. Require separation
-  // and contrast so constant loudness alone does not imply a chorus.
-  const hits = new Set<number>();
-  let lastHit = -8;
-  for (let i = 0; i < num; i++) {
-    const bar = bars[i];
-    if (i < 1 || i-lastHit < 6 || bar.energy < .55 || i+1 >= num) continue;
-    const before = bars.slice(Math.max(0, i-3), i);
-    const baseline = before.reduce((a, b) => a+b.energy, 0)/before.length;
-    const previousBass = before.reduce((a,b) => a+b.bass, 0)/before.length;
-    const rise = bar.energy - baseline;
-    const bassRise = bar.bass - previousBass;
-    if (bars[i+1].energy < .48 || (rise < .16 && bassRise < .115)) continue;
-    if (bar.change < .03 && bassRise < .09) continue;
-    hits.add(i);
-    lastHit = i;
-    if (i+4 > num) continue;
-    for (const j of hits) {
-      if (j + 6 > i) continue;
-      let distance = 0;
-      for (let k = 0; k < 4; k++) {
-        const x = bars[i+k], y = bars[j+k];
-        distance += Math.abs(x.energy-y.energy)+Math.abs(x.bass-y.bass)+Math.abs(x.brightness-y.brightness);
-      }
-      if (distance < .85) {
-        for (let k = 0; k < 4; k++) bars[i+k].chorus = bars[j+k].chorus = true;
-        break;
-      }
-    }
-  }
-  let until = -1;
-  bars.forEach((bar, i) => {
-    if (hits.has(i)) until = i + (bar.chorus ? 16 : 6);
-    if (bar.change < -.24 && bar.energy < .58) until = -1;
-    if (bar.energy < .32) until = -1;
-    bar.id = hits.has(i+1) || hits.has(i+2) ? "build" : i < until ? "drop"
-      : i < 2 ? "intro" : i >= num-2 && bar.energy < .5 ? "outro" : "break";
-    bar.style = bar.energy < .42 ? "chill" : bar.id === "drop" ? "hype" : bar.brightness > .095 ? "cute" : "cool";
+
+  const structure = analyseMusicStructure(barInputs, {
+    rhythmConfidence: grid.confidence,
+    accentConfidence: accentResult.overallConfidence,
+    signalQuality: features.signalQuality,
+    dynamicRange,
   });
-  return { ...timing, duration, bars };
+
+  const bars: MusicBar[] = barInputs.map((input, i) => {
+    const decision = structure.bars[i];
+    return {
+      startBar: input.startBar,
+      id: decision.id,
+      style: decision.style,
+      energy: input.energy,
+      brightness: input.brightness,
+      bass: input.bass,
+      vocal: input.vocal,
+      change: input.change,
+      chorus: decision.chorus,
+      lowAccent: input.lowAccent,
+      highAccent: input.highAccent,
+      accentConfidence: input.accentConfidence,
+      recurrence: decision.recurrence,
+      recurringEnergetic: decision.recurringEnergetic,
+      sectionConfidence: decision.sectionConfidence,
+    };
+  });
+
+  return {
+    bpm: grid.bpm,
+    firstBeat: grid.firstBeat,
+    duration: features.duration,
+    confidence: grid.confidence,
+    bars,
+    recurringSections: structure.recurringSections,
+    analysis: {
+      accentConfidence: accentResult.overallConfidence,
+      structureConfidence: structure.structureConfidence,
+      signalQuality: features.signalQuality,
+    },
+  };
 }
+
