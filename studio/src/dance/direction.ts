@@ -8,6 +8,9 @@ export type Cut = {
   look?: "side" | "down" | "lens";
   smile?: number;
   blackout?: boolean;
+  naturalHands?: boolean;
+  poseAt?: number;
+  energy?: number;
   acting?: "reveal" | "wink" | "wistful" | "resolve" | "farewell";
 };
 export type Direction = Cut & { progress: number; index: number };

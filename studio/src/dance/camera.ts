@@ -222,6 +222,13 @@ export function updateStageCamera(
   );
   const desiredLook = new THREE.Vector3(targetX, lookY + targetY * 0.4, targetZ);
 
+  const focusHands = cue?.naturalHands && state.shot === "closeup_pan";
+  if (focusHands && params.head) {
+    const distance = Math.max(1.5, .61 / (2 * camera.aspect * Math.tan(THREE.MathUtils.degToRad(fov / 2))));
+    desiredLook.copy(params.head);
+    desiredLook.y += .015;
+    desiredPos.set(Math.sin(angle)*distance, .14, Math.cos(angle)*distance).add(desiredLook);
+  }
   const portrait = state.shot === "portrait" && params.head;
   if (portrait) {
     fov = 22;
@@ -238,7 +245,7 @@ export function updateStageCamera(
     state.look.copy(desiredLook);
     state.initialized = true;
   } else {
-    const k = 1 - Math.exp(-(portrait ? 24 : dancing ? 7 : 5) * dt);
+    const k = 1 - Math.exp(-(portrait ? 24 : focusHands ? 14 : dancing ? 7 : 5) * dt);
     state.pos.lerp(desiredPos, k);
     state.look.lerp(desiredLook, k);
   }

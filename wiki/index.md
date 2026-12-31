@@ -3,7 +3,8 @@
 開発AI（Antigravity）とステージ上のキャラクターAI（MIRAGE）が共有・育成する知識ベース。
 
 ## Dev（開発アーキテクチャ・計測・技術知見）
-- [veil.md](dev/veil.md) — VEIL の曲別カメラ・6本の光と床の反射・5つの演技・指と衣装の動き、開演ポーズ、Blenderの布を8枚の幕に使う仕組み、透過光・接地・画質制御、[原案と実画面の比較・動画](../docs/stage-concepts/mirage/veil/index.html)、動的3DGS実験
+- [auto-direction.md](dev/auto-direction.md) — 学習曲の拍・曲調と骨格からカメラ、照明、視線を決める仕組み、精度の限界と検証
+- [veil.md](dev/veil.md) — VEIL の曲別カメラ・6本の光と床の反射・5つの演技・指と衣装の動き、開演ポーズ、Blenderの布を8枚の幕に使う仕組み、透過光・学習曲の接地・画質制御、[原案と実画面の比較・動画](../docs/stage-concepts/mirage/veil/index.html)、動的3DGS実験
 - [dance-pipeline.md](dev/dance-pipeline.md) — GVHMR + HaMeR 30本指ダンスパイプライン、レベル2 Modal コスト最適化（3分曲 約14.6円）、重要バグ解決知見
 - [dialogue-vision-memory.md](dev/dialogue-vision-memory.md) — `gemini-4-live` ボイス切替・試聴機構（日本語拡張115種＋全3,000種対応）、1FPS視覚×MediaPipe連携、LLM Wiki記憶設計
 - [face-morphs.md](dev/face-morphs.md) — 3DGSの眉・目・口角を動かす12表情の生成と実演、VEILの伏し目・流し目・片目の閉眼補正、髪の層別の風と頭部照明

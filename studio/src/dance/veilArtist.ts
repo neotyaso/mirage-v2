@@ -82,7 +82,7 @@ export function createVeilArtist(model: THREE.Object3D, fabric: THREE.Vector3[])
       const envelope = smooth(u, .06, .43) * (1 - smooth(u, .81, 1));
       const release = farewell ? smooth(u, .72, .99) : 0;
       const opening = cue.look ? envelope : 0;
-      for (const { bone, rank, phase, joint } of fingers) {
+      if (!cue.naturalHands) for (const { bone, rank, phase, joint } of fingers) {
         const wave = Math.sin(beat * Math.PI / 2 - phase - joint * .14);
         bone.rotateX((.018 + rank * .009 + wave * .036 - opening * .045) / Math.sqrt(joint));
         if (joint === 1) {
@@ -93,7 +93,8 @@ export function createVeilArtist(model: THREE.Object3D, fabric: THREE.Vector3[])
       head.getWorldQuaternion(face).multiply(offset);
       local.subVectors(camera.position, head.getWorldPosition(pos)).normalize()
         .applyQuaternion(rotation.copy(face).invert());
-      const engage = cue.look ? THREE.MathUtils.smoothstep(local.z, .18, .78) : 0;
+      const hit = cue.poseAt === undefined ? 0 : 1 - smooth(Math.abs(u - cue.poseAt), .06, .24);
+      const engage = cue.look ? smooth(local.z, .18, .78) * (cue.poseAt === undefined ? 1 : .42 + .58 * hit) : 0;
       // The eyes settle first, followed by the chin and finally the shoulders.
       const away = 1 - smooth(u, .08, wistful ? .58 : .42);
       const eyesAway = 1 - smooth(u, .07, wistful ? .39 : .26);
@@ -111,8 +112,8 @@ export function createVeilArtist(model: THREE.Object3D, fabric: THREE.Vector3[])
       turn(head, .64);
       roll(head, tilt);
       if (!cue.look) return;
-      const lock = smooth(u, .35, .6) * (1 - smooth(u, .75, .96));
-      const blink = smooth(u, .09, .108) * (1 - smooth(u, .108, .15));
+      const lock = Math.max(hit, smooth(u, .35, .6) * (1 - smooth(u, .75, .96)));
+      const blink = (1 - hit) * smooth(u, .09, .108) * (1 - smooth(u, .108, .15));
       const winkWeight = wink ? smooth(u, .42, .49) * (1 - smooth(u, .52, .64)) : 0;
       const smile = smooth(u, wink ? .12 : .31, wink ? .5 : .65)
         * (cue.smile ?? 0) * (1 - .48 * release) * (resolve ? 1 - smooth(u, .66, .9) : 1);

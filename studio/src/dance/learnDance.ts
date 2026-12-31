@@ -1,3 +1,4 @@
+import type { MotionFrame } from "./motionMap";
 import type * as THREE from "three";
 import type { RootMotion } from "./mixamo";
 import type { VrmRig } from "./vrm";
@@ -5,6 +6,8 @@ import { toClip, type MotionData } from "./motion-clips";
 
 export type LearnedStream = {
   id: string;
+  title: string;
+  frames: Map<number, MotionFrame[]>;
   token: number;
   headChunks: number[];
   chunkSec: number;
@@ -20,6 +23,7 @@ type DanceRequest = {
   actions: Map<string, THREE.AnimationAction>;
   vrmRig: VrmRig | null;
   mixamoToClip: ((name: string, motion: MotionData) => { clip: THREE.AnimationClip; root: RootMotion | null }) | null;
+  probe?: (clip: THREE.AnimationClip, start: number) => MotionFrame[];
   cancelled: () => boolean;
   setClipLabel: (label: string) => void;
   setLearnedSource: (source: { title: string; url: string }) => void;
@@ -31,6 +35,7 @@ export async function learnDance(query: string, myToken: number, request: DanceR
   const firstChunkSec = 7.5;
   const chunkSec = 10;
   setClipLabel("LEARNING 0%…");
+  const frames = new Map<number, MotionFrame[]>();
   const registerChunk = async (
     id: string,
     chunkIdx: number,
@@ -42,6 +47,7 @@ export async function learnDance(query: string, myToken: number, request: DanceR
       const mRes = await fetch(motionUrl);
       if (!mRes.ok) throw new Error(`motion HTTP ${mRes.status}`);
       const motion = (await mRes.json()) as MotionData;
+      if (cancelled()) return clipName;
       if (vrmRig) {
         const clip = toClip(clipName, motion, vrmRig.nodeName, vrmRig.hipsHeight, vrmRig.flip);
         if (!actions.has(clipName)) actions.set(clipName, mixer.clipAction(clip));
@@ -51,6 +57,12 @@ export async function learnDance(query: string, myToken: number, request: DanceR
         if (!actions.has(clipName)) actions.set(clipName, mixer.clipAction(out.clip));
         if (out.root && rootsMap) rootsMap.set(chunkIdx, out.root);
       }
+    }
+    const clip = actions.get(clipName)?.getClip();
+    if (clip && request.probe) {
+      const start = headChunks.slice(0, chunkIdx).reduce((sum, n) => sum+n, 0)
+        + Math.max(0, chunkIdx-headChunks.length)*actualChunkSec;
+      frames.set(chunkIdx, request.probe(clip, start));
     }
     return clipName;
   };
@@ -105,7 +117,7 @@ export async function learnDance(query: string, myToken: number, request: DanceR
   }
 
   const stream: LearnedStream = {
-    id: songId,
+    id: songId, frames, title: data.title ?? query,
     token: myToken,
     headChunks,
     chunkSec: actualChunkSec,

@@ -1,6 +1,8 @@
 # ダンス学習パイプライン（GVHMR + HaMeR + Modal L4）
 
-最終更新: 2026-12-09（詳細実測レポート: [../../docs/dance-hands-and-cost.md](../../docs/dance-hands-and-cost.md)）
+最終更新: 2026-12-31（詳細実測レポート: [../../docs/dance-hands-and-cost.md](../../docs/dance-hands-and-cost.md)）
+
+音源と振付の取得後は、ブラウザで[曲と振付に合わせた自動演出](auto-direction.md)を計算する。
 
 ## 現在の構成（Production）
 - **Modal ワーカー**（`motion/gvhmr_worker_modal.py`）

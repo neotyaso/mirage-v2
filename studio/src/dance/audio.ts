@@ -2,6 +2,8 @@
  * ステージ用の音楽トランスポート。
  * フリー楽曲の MP3 を Web Audio で再生し、BPM から拍位相を作る。
  */
+import { samplesOf, type MusicMap } from "./musicMap";
+import { scores } from "./direction";
 import { TRACKS, type TrackId } from "./show";
 
 export class DanceAudio {
@@ -12,6 +14,38 @@ export class DanceAudio {
   private buffer: AudioBuffer | null = null;
   private bufferTrack: TrackId | null = null;
   private customDuration = 0;
+  private startAt = 0;
+  private externalBeat = -1;
+  private cancelAnalysis?: () => void;
+  analysis?: MusicMap;
+
+  private analyse(buffer: AudioBuffer, track?: TrackId): Promise<MusicMap | undefined> {
+    return new Promise(resolve => {
+      let worker: Worker | undefined;
+      let settled = false;
+      const finish = (result?: MusicMap) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        worker?.terminate();
+        this.cancelAnalysis = undefined;
+        resolve(result);
+      };
+      const timer = setTimeout(() => finish(), 6000);
+      this.cancelAnalysis = () => finish();
+      try {
+        worker = new Worker(new URL("./musicMap.worker.ts", import.meta.url), { type: "module" });
+        worker.onmessage = event => finish(event.data);
+        worker.onerror = () => finish();
+        const samples = samplesOf(buffer);
+        if (track) {
+          const { bpm, firstBeat } = TRACKS[track];
+          samples.gridOverride = { bpm, firstBeat, confidence: 1 };
+        }
+        worker.postMessage(samples, [samples.pcm.buffer]);
+      } catch { finish(); }
+    });
+  }
   private timer: number | null = null;
   private nextBeatAt = 0;
   private beatCount = 0;
@@ -30,7 +64,7 @@ export class DanceAudio {
   onBar: (() => void) | null = null;
 
   get bpm() {
-    return this._bpm;
+    return this.isExternal ? this.analysis?.bpm ?? 120 : this._bpm;
   }
 
   get isExternal() { return this.customDuration > 0; }
@@ -44,7 +78,7 @@ export class DanceAudio {
   }
 
   setBpm(value: number) {
-    if (!Number.isFinite(value)) return;
+    if (!Number.isFinite(value) || (this.isExternal && this._playing)) return;
     const bpm = Math.min(150, Math.max(70, value));
     this._bpm = bpm;
     if (!this.ctx || !this.source || !this._playing) return;
@@ -75,6 +109,7 @@ export class DanceAudio {
   }
 
   async start(trackId?: TrackId) {
+    this.cancelAnalysis?.();
     const myGen = ++this.gen;
     if (trackId) {
       this._track = trackId;
@@ -105,6 +140,9 @@ export class DanceAudio {
     }
     if (myGen !== this.gen) return;
 
+    const analysis = scores[this._track]?.length ? undefined : await this.analyse(this.buffer, this._track);
+    if (myGen !== this.gen) return;
+    this.analysis = analysis;
     this.stopSource();
     const startAt = this.ctx.currentTime + 0.08;
     const source = this.ctx.createBufferSource();
@@ -139,9 +177,10 @@ export class DanceAudio {
     if (!this.ctx || !this.music) return;
     const bars = Number.isFinite(fadeBars) ? Math.max(0.25, Math.min(4, fadeBars)) : 1;
     this.gen++;
+    this.cancelAnalysis?.();
     this._playing = false;
     const now = this.ctx.currentTime;
-    const fade = Math.max(0.12, (60 / this._bpm) * 4 * bars);
+    const fade = Math.max(0.12, (60 / this.bpm) * 4 * bars);
     this.music.gain.cancelScheduledValues(now);
     this.music.gain.setValueAtTime(this.music.gain.value, now);
     this.music.gain.linearRampToValueAtTime(0, now + fade);
@@ -166,7 +205,8 @@ export class DanceAudio {
   }
 
   /** 外部取得した MP3（/audio/learned/*.mp3 等）をそのまま再生する。 */
-  async playUrl(url: string, loop = true) {
+  async playUrl(url: string, loop = true, cancelled = () => false) {
+    this.cancelAnalysis?.();
     const myGen = ++this.gen;
     if (!this.ctx) {
       this.ctx = new AudioContext();
@@ -184,8 +224,14 @@ export class DanceAudio {
     const buf = await this.ctx.decodeAudioData(await response.arrayBuffer());
     if (myGen !== this.gen) return;
 
+    if (cancelled()) return;
+    const analysis = await this.analyse(buf);
+    if (myGen !== this.gen || cancelled()) return;
+    this.analysis = analysis;
     this.stopSource();
     const startAt = this.ctx.currentTime + 0.05;
+    this.startAt = startAt;
+    this.externalBeat = -1;
     const source = this.ctx.createBufferSource();
     source.buffer = buf;
     source.loop = loop;
@@ -206,7 +252,7 @@ export class DanceAudio {
   /** 現在再生中のカスタム曲（playUrl）の経過秒数（ループ時は折り返し）。 */
   getPlaybackTime(): number {
     if (!this.ctx || !this._playing) return 0;
-    const elapsed = Math.max(0, this.ctx.currentTime - this.anchor);
+    const elapsed = Math.max(0, this.ctx.currentTime - (this.isExternal ? this.startAt : this.anchor));
     return this.customDuration > 0 ? elapsed % this.customDuration : elapsed;
   }
 
@@ -215,7 +261,9 @@ export class DanceAudio {
     if (!this.ctx) return { phase: 0, beat: 0, bar: 0, playing: false };
     const track = TRACKS[this._track];
     const beats = Math.max(0, ((this.ctx.currentTime - this.anchor) * this.anchorBpm) / 60);
-    const local = beats % (track.bars * 4);
+    const local = this.isExternal
+      ? Math.max(0, (this.getPlaybackTime() - (this.analysis?.firstBeat ?? 0)) * this.bpm / 60)
+      : beats % (track.bars * 4);
     return {
       phase: local % 1,
       beat: Math.floor(local) % 4,
@@ -231,6 +279,7 @@ export class DanceAudio {
 
   dispose() {
     this.gen++;
+    this.cancelAnalysis?.();
     if (this.timer !== null) window.clearInterval(this.timer);
     this.timer = null;
     this.stopSource();
@@ -253,11 +302,22 @@ export class DanceAudio {
   private tick() {
     if (!this.ctx || !this._playing) return;
     const now = this.ctx.currentTime;
+    if (this.isExternal) {
+      const seconds = this.getPlaybackTime();
+      const beat = Math.floor((seconds - (this.analysis?.firstBeat ?? 0)) * this.bpm / 60);
+      if (beat !== this.externalBeat && beat >= 0) {
+        this.onBeat?.();
+        if (beat % 4 === 0) this.onBar?.();
+      }
+      this.externalBeat = beat;
+      return;
+    }
+    const generation = this.gen;
     while (this.nextBeatAt < now + 0.05) {
       const isBar = this.beatCount % 4 === 0;
       const delay = Math.max(0, (this.nextBeatAt - now) * 1000);
       window.setTimeout(() => {
-        if (!this._playing) return;
+        if (!this._playing || generation !== this.gen) return;
         this.onBeat?.();
         if (isBar) this.onBar?.();
       }, delay);

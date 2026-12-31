@@ -14,11 +14,12 @@ const hook = registerHooks({
   },
 });
 const { loadMixamoRig } = await import("../src/dance/mixamo.ts");
-const { createVeilContact } = await import("../src/dance/veilContact.ts");
+const { createVeilContact, jumpLift } = await import("../src/dance/veilContact.ts");
 const { dressForVeil } = await import("../src/dance/veilCostume.ts");
 const { createVeilOpening, VEIL_POSE_HOLD } = await import("../src/dance/veilOpening.ts");
 const { createVeilArtist } = await import("../src/dance/veilArtist.ts");
 const { scores } = await import("../src/dance/direction.ts");
+const { createMotionProbe } = await import("../src/dance/motionMap.ts");
 hook.deregister();
 
 const asset = path => readFile(new URL("../public" + path, import.meta.url));
@@ -48,6 +49,15 @@ root.position.y = deck;
 root.add(rig.model);
 const fabric = Array.from({ length: 3 }, () => new THREE.Vector3());
 dressForVeil(rig.model, fabric);
+const probe = createMotionProbe(rig.model);
+assert.ok(probe);
+const liveHead = rig.model.getObjectByName("mixamorigHead");
+const beforeProbe = liveHead.quaternion.clone();
+const sample = probe(rig.actions.get("House_Dancing")?.getClip() ?? rig.actions.get("Idle").getClip(), 7.5);
+assert.equal(sample[0].time, 7.5);
+assert.ok(sample.length > 2 && sample.every(f => Number.isFinite(f.speed) && Math.abs(f.facing) <= 1.001));
+assert.ok(sample.some(f => f.speed > .001));
+assert.ok(beforeProbe.equals(liveHead.quaternion));
 const artist = createVeilArtist(rig.model, fabric);
 assert.ok(artist);
 const lens = new THREE.PerspectiveCamera();
@@ -193,3 +203,21 @@ assert.equal(root.position.y, deck + .17);
 assert.equal(shadow.visible, false);
 console.log("VEIL", position.count, "skinned vertices,", boots.length, "sole vertices,", count,
   "poses, within 5mm before/after", before, within, "range in mm", (minGap * 1000).toFixed(2), (maxGap * 1000).toFixed(2));
+
+const drift = { times: [0, .4, .8], y: [1, 1.4, 1.4] };
+assert.equal(jumpLift(drift, 1, .4, 1.4, 1), 0);
+const lift = jumpLift({ ...drift, y: [1, 1.16, 1] }, 1, .4, 1.16, 1);
+assert.ok(Math.abs(lift - .1) < 1e-6);
+for (const offset of [-.32, .45]) {
+  for (const target of [0, lift]) {
+    root.position.y = deck + offset;
+    align(true, target);
+    root.updateMatrixWorld(true);
+    let gap = Infinity;
+    for (const i of boots) {
+      body.getVertexPosition(i, point).applyMatrix4(body.matrixWorld);
+      gap = Math.min(gap, point.y - deck);
+    }
+    assert.ok(Math.abs(gap - target) < .005);
+  }
+}

@@ -164,6 +164,23 @@ body {
   pointer-events: none;
 }
 
+.dj-readout[data-auto] { max-width: min(28vw, 310px); }
+.dj-readout[data-auto] .dj-readout-label,
+.dj-readout[data-auto] .dj-readout-bpm {
+  max-width: 100%;
+  line-height: 1.6;
+  letter-spacing: .08em;
+  color: #fff3e6;
+  text-shadow: 0 1px 4px #160400, 0 0 12px #160400;
+}
+.dj-readout[data-auto] .dj-readout-label,
+.dj-track {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .dj-readout-label {
   color: var(--dj-dim);
   font-family: "SFMono-Regular", Menlo, monospace;

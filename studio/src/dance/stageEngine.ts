@@ -1,12 +1,14 @@
 import { learnDance, type LearnedStream } from "./learnDance";
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { createMotionProbe } from "./motionMap";
+import { createAutoDirector } from "./autoDirection";
 import { directionAt } from "./direction";
 import { createVeilArtist } from "./veilArtist";
 import { DanceAudio } from "./audio";
 import { createStageCamera, updateStageCamera } from "./camera";
 import { createStageScene } from "./stageScene";
-import { createVeilContact } from "./veilContact";
+import { createVeilContact, jumpLift } from "./veilContact";
 import { dressForVeil } from "./veilCostume";
 import { createVeilOpening, VEIL_POSE_HOLD } from "./veilOpening";
 import { createVeilResolution } from "./veilResolution";
@@ -81,6 +83,8 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
   const { isVeil, portrait, scene, camera, renderer, composer, loadSpark, contactShadow, updateLights, disposeScene } =
     createStageScene(host, PLATFORM_TOP);
   const audio = new DanceAudio();
+  const autoDirector = createAutoDirector();
+  let probe: ReturnType<typeof createMotionProbe>;
   let pulse = 0;
   audio.onBeat = () => {
     pulse = 1;
@@ -212,8 +216,9 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
   // 小節ごとにセクションを引き、ダンスクリップを小節頭で切り替える。
   // MC の style 指定は、そのセクションの間だけ上書きとして使う。
   const applySection = (bar: number, override?: DanceStyle) => {
+    if (audio.isExternal) return;
     const track: Track = TRACKS[audio.track];
-    const section = sectionAtBar(track, bar);
+    const section = audio.analysis?.bars[bar] ?? sectionAtBar(track, bar);
     if (section.startBar !== sectionStartBar) {
       sectionStartBar = section.startBar;
       styleOverride = null;
@@ -274,6 +279,7 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
   };
 
   // 既定は MIRAGE オリジナル (mirage_final.glb) / ?avatar=michelle / ?avatar=robot / ?avatar=vrm
+  const calm = new THREE.Vector3();
   let artist: ReturnType<typeof createVeilArtist>;
   let hybridHead: Hybrid3dgsHeadController | null = null;
   let alignBoots: ReturnType<typeof createVeilContact> = null;
@@ -287,15 +293,14 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
         robotRoot.add(rig.model);
         mirageExpr = createMirageExpressionController(rig.model);
         if (!charDef) {
-          if (portrait) {
-            const fabric = Array.from({ length: 3 }, () => new THREE.Vector3());
-            dressForVeil(rig.model, fabric);
-            artist = createVeilArtist(rig.model, fabric);
-          }
+          probe = createMotionProbe(rig.model);
+          const fabric = Array.from({ length: 3 }, () => new THREE.Vector3());
+          if (portrait) dressForVeil(rig.model, fabric);
+          artist = createVeilArtist(rig.model, fabric);
           if (portrait && (startedAt < 0 || performance.now() / 1000 - startedAt < VEIL_POSE_HOLD)) {
             opening = createVeilOpening(rig);
           }
-          if (isVeil) alignBoots = createVeilContact(rig.model, robotRoot, PLATFORM_TOP, portrait ? scene : undefined);
+          alignBoots = createVeilContact(rig.model, robotRoot, PLATFORM_TOP, portrait ? scene : undefined);
           const headParam = new URLSearchParams(window.location.search).get("head3dgs");
           const initOn = headParam !== "0" && head3dgsOnRef.current;
           setHead3dgsOn(initOn);
@@ -401,6 +406,7 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
       const stop = () => {
         learnedStream = null;
         learnedToken++;
+        clipOverride = null;
         audio.stop(fadeBars);
         autoDance = false;
         styleOverride = null;
@@ -448,6 +454,7 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
       if (pendingAtBar?.kind === "dance") pendingAtBar = null;
       learnedStream = null;
       learnedToken++;
+      clipOverride = null;
       walkTarget = null;
       audio.setDucked(true);
       autoDance = false;
@@ -507,13 +514,15 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
     },
     learnDance: async (query) => {
       const myToken = ++learnedToken;
-      learnedStream = null;
+      pendingAtBar = null;
       try {
         if (!mixer || (!vrmRig && !mixamoToClip)) throw new Error("stage is not ready");
         await learnDance(query, myToken, {
-          mixer, actions, vrmRig, mixamoToClip, setClipLabel, setLearnedSource,
+          mixer, actions, vrmRig, mixamoToClip, setClipLabel, setLearnedSource, probe,
           cancelled: () => disposed || learnedToken !== myToken,
           start: async (stream, clipName0, audioUrl) => {
+            await audio.playUrl(audioUrl, true, () => disposed || learnedToken !== myToken);
+            if (disposed || learnedToken !== myToken || !audio.isExternal) return;
             learnedStream = stream;
 
             walkTarget = null;
@@ -525,8 +534,6 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
             clipOverride = clipName0;
             baseClip = clipName0;
             desiredClip = clipName0;
-            await audio.playUrl(audioUrl, true);
-            if (disposed || learnedToken !== myToken) return;
             fadeTo(clipName0);
             setMode("dance");
           },
@@ -560,18 +567,25 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
     getState: () => {
       const phase = audio.getPhase();
       const track = TRACKS[audio.track];
-      const section = sectionAtBar(track, phase.bar);
+      const bar = audio.analysis?.bars[phase.bar];
+      const section = bar ?? (audio.isExternal
+        ? { id: "intro" as const, startBar: 0, style: "chill" as const, energy: .35 }
+        : sectionAtBar(track, phase.bar));
       const style = section.startBar === sectionStartBar ? (styleOverride ?? section.style) : section.style;
       return {
         mode,
         trackId: audio.track,
-        trackName: track.name,
+        trackName: audio.isExternal ? (learnedStream?.title ?? "VIDEO").slice(0, 24) : track.name,
+        autoShot: bar && phase.playing && !camFixedRef.current && !motionPreference.matches && mode === "dance" && !generatedPlaying
+          ? stageCam.shot : undefined,
+        autoPart: bar ? bar.chorus ? "CHORUS" : bar.id === "break" && bar.energy > .4 ? "VERSE" : bar.id.toUpperCase()
+          : audio.isExternal ? "FALLBACK" : undefined,
         bpm: audio.bpm,
         playing: audio.playing,
         bar: phase.bar,
         beat: phase.beat,
         section: section.id,
-        style,
+        style: bar?.style ?? style,
         energy: section.energy,
       };
     },
@@ -629,6 +643,7 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
     }
 
     // フル尺ダンスの自転車操業チャンク切り替え（音楽の再生時刻に合わせて音ズレなく繋ぐ）
+    let learnedLift: number | undefined;
     if (learnedStream && mode === "dance" && audio.playing && !generatedPlaying && !walkTarget) {
       const tAudio = audio.getPlaybackTime();
       let targetChunk = 0;
@@ -650,7 +665,7 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
         targetChunk = Math.min(learnedStream.numChunks - 1, learnedStream.headChunks.length + extra);
         chunkStart = acc + (targetChunk - learnedStream.headChunks.length) * learnedStream.chunkSec;
       }
-      if (targetChunk !== learnedStream.activeChunk) {
+      if (targetChunk !== learnedStream.activeChunk || current?.getClip().name !== learnedStream.loaded.get(targetChunk)) {
         const nextClip = learnedStream.loaded.get(targetChunk);
         if (nextClip) {
           learnedStream.activeChunk = targetChunk;
@@ -671,6 +686,12 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
       }
       // 学習ダンスの腰の上下バウンス＆左右・前後重心移動（体重移動）を robotRoot へ滑らかに反映！
       const isPlayingLearned = Boolean(current && current.getClip().name.startsWith("learned_"));
+      if (isPlayingLearned && current) {
+        const local = Math.max(0, tAudio - chunkStart);
+        // Hold the final sample if the next chunk is late or the audio has padding.
+        current.time = Math.min(local, Math.max(0, current.getClip().duration - .0001));
+        current.timeScale = 0;
+      }
       const activeRoot = isPlayingLearned ? learnedStream.roots.get(learnedStream.activeChunk) : undefined;
       if (activeRoot && current && activeRoot.times.length > 1) {
         const cTime = current.time;
@@ -685,7 +706,9 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
         const meanX = activeRoot.x.reduce((s, v) => s + v, 0) / n;
         const meanZ = activeRoot.z.reduce((s, v) => s + v, 0) / n;
         const rawX = activeRoot.x[idx] + (activeRoot.x[j] - activeRoot.x[idx]) * a - meanX;
-        const rawY = activeRoot.y[idx] + (activeRoot.y[j] - activeRoot.y[idx]) * a - learnedStream.baseHipsY;
+        const height = activeRoot.y[idx] + (activeRoot.y[j] - activeRoot.y[idx]) * a;
+        const rawY = height - learnedStream.baseHipsY;
+        learnedLift = jumpLift(activeRoot, idx, cTime, height, mixamoHipsHeight);
         const rawZ = activeRoot.z[idx] + (activeRoot.z[j] - activeRoot.z[idx]) * a - meanZ;
         const targetX = THREE.MathUtils.clamp(rawX * mixamoHipsHeight * 0.85, -1.1, 1.1);
         const targetY = THREE.MathUtils.clamp(rawY * mixamoHipsHeight * 0.95, -0.32, 0.45);
@@ -734,8 +757,9 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
 
     robotRoot.position.set(stageX - .052 * openingWeight, PLATFORM_TOP + stageY, stageZ + .30 * openingWeight);
     robotRoot.rotation.y = baseYaw;
-    const planted = openingWeight > 0 || (mode === "dance" && !generatedRoot && !learnedStream);
-    alignBoots?.(planted);
+    const learned = mode === "dance" && learnedStream && !generatedPlaying && !walkTarget;
+    const planted = !!learned || openingWeight > 0 || (isVeil && mode === "dance" && !generatedRoot && !learnedStream);
+    alignBoots?.(planted, learned && !openingWeight ? learnedLift ?? 0 : undefined);
     if (portrait && alignBoots) contactShadow.material.opacity = planted ? .42 : 1;
     const f = faceRef.current;
     mirageExpr?.update(
@@ -759,12 +783,14 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
 
     pulse *= Math.exp(-dt * 6);
     const rhythm = audio.getPhase();
-    const section = rhythm.playing ? sectionAtBar(TRACKS[audio.track], rhythm.bar) : null;
+    const autoBar = audio.analysis?.bars[rhythm.bar];
+    const section = rhythm.playing ? autoBar ?? (audio.isExternal ? null : sectionAtBar(TRACKS[audio.track], rhythm.bar)) : null;
     const beat = rhythm.bar * 4 + rhythm.beat + rhythm.phase;
 
-    const direction = portrait && rhythm.playing && !audio.isExternal
-      && mode === "dance" && !reduceMotion && !learnedStream && !generatedPlaying
-      ? directionAt(audio.track, beat, TRACKS[audio.track].bars) : undefined;
+    const directing = (portrait || audio.analysis) && rhythm.playing && (!audio.isExternal || learnedStream) && mode === "dance" && !reduceMotion && !generatedPlaying;
+    const direction = !directing ? undefined : audio.analysis
+      ? autoDirector(audio.analysis, beat, learnedStream?.frames)
+      : !audio.isExternal && !learnedStream ? directionAt(audio.track, beat, TRACKS[audio.track].bars) : undefined;
     const intro = Math.min(1, elapsed / 1.6);
     const ease = 1 - Math.pow(1 - intro, 3);
     updateStageCamera(camera, stageCam, {
@@ -787,7 +813,7 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
       portrait.wind.x -= .182 * openingWeight;
       portrait.wind.y += .049 * openingWeight;
     }
-    const gaze = portrait && artist?.update(dt, camera, beat, portrait.wind, direction);
+    const gaze = artist?.update(dt, camera, beat, portrait?.wind ?? calm, direction);
     hybridHead?.update({
       gaze,
       audioLevel: geminiOutLevelRef.current,
@@ -795,8 +821,8 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
       surprised: f.presentRef.current ? f.expressionRef.current.surprised : 0,
       dancing: mode === "dance",
       danceBeat: rhythm.playing ? beat : undefined,
-      danceMood: danceCue.style,
-      danceEnergy: danceCue.energy,
+      danceMood: autoBar?.style ?? danceCue.style,
+      danceEnergy: autoBar?.energy ?? danceCue.energy,
     });
     composer.render();
   };

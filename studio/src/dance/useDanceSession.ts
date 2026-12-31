@@ -259,6 +259,7 @@ export function useDanceSession() {
         const same =
           prev.mode === state.mode &&
           prev.trackId === state.trackId &&
+          prev.trackName === state.trackName && prev.autoShot === state.autoShot && prev.autoPart === state.autoPart &&
           prev.playing === state.playing &&
           prev.bar === state.bar &&
           prev.beat === state.beat &&

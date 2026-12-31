@@ -26,12 +26,14 @@ export function DanceStage() {
       )}
       <StageControls stageLabel={name + "　/　" + number} controls={controls} vision={vision} />
 
-      <aside className="dj-readout" aria-live="polite">
+      <aside className="dj-readout" data-auto={show.autoPart ? "" : undefined} aria-live="polite">
         <span className="dj-readout-label">NOW / {clipLabel}</span>
         <strong className="dj-readout-clip">{show.mode.toUpperCase()}</strong>
         <span className="dj-readout-bpm">
-          {show.trackName} · {show.bpm} BPM · {show.section.toUpperCase()}/{show.style.toUpperCase()}{" "}
+          {show.autoPart ? <span className="dj-track">{show.trackName}</span> : show.trackName + " · "}
+          {show.autoPart ? "≈" : ""}{show.bpm} BPM · {show.autoPart ?? show.section.toUpperCase()}/{show.style.toUpperCase()}{" "}
           {Math.round(show.energy * 100)}
+          {show.autoShot && <span className="dj-track">AUTO / {show.autoShot.toUpperCase()}</span>}
         </span>
       </aside>
 

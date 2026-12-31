@@ -83,6 +83,8 @@ export type ShowState = {
   mode: ShowMode;
   trackId: TrackId;
   trackName: string;
+  autoShot?: string;
+  autoPart?: string;
   bpm: number;
   playing: boolean;
   bar: number;

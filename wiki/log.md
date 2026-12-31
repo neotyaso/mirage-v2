@@ -32,3 +32,6 @@
 - 2026-12-29 [Verify]: [VEIL](dev/veil.md) の30Hzでの画質維持と[比較ページ](../docs/stage-concepts/mirage/veil/index.html)の4つの画面幅を確認。横・縦の開演カットを高解像度版に更新。
 - 2026-12-30 [Feature/Verify]: [VEIL](dev/veil.md)の標準曲に26カットと5種類の照明を設定。[視線と微笑み](dev/face-morphs.md)、髪・指・衣装の動きを追加し、横画面と縦画面で確認。
 - 2026-12-30 [Feature/Verify]: [VEIL](dev/veil.md)で幕・6本の光・床を連動。顔の寄り5回に演技を指定し、[ウインクで両目が閉じる現象](dev/face-morphs.md)を補正。34秒の本番映像で確認。
+- 2026-12-31 [Feature/Verify]: [学習曲の自動演出](dev/auto-direction.md)を導入。保存済み11曲で解析し、Chrome本番版で2曲の再生を確認。
+- 2026-12-31 [Feature/Verify]: [学習曲](dev/auto-direction.md)の接地を補正し、[VEILとVOIDの床](dev/veil.md#学習曲の接地と水面)に着地の波紋を追加。4曲3,060姿勢とChromeの両ステージで確認。
+- 2026-12-31 [変更]: 希望に合わせてVEILとVOIDの水面・波紋を削除し、従来の床に戻した。[学習曲の接地補正](dev/veil.md#学習曲の接地)は維持。

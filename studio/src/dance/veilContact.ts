@@ -1,5 +1,17 @@
 import * as THREE from "three";
 
+// A change in camera scale can shift the entire hip track. Only preserve
+// a brief rise with lower samples on BOTH sides, within the same clip.
+export function jumpLift(track: { times: ArrayLike<number>; y: number[] }, index: number, time: number, height: number, scale: number) {
+  const { times, y } = track;
+  let a = index, b = index + 1;
+  while (a > 0 && times[a] > time - .38) a--;
+  while (b < y.length - 1 && times[b] < time + .38) b++;
+  const rise = (height - Math.max(y[a], y[b])) * scale;
+  return Math.max(0, rise - .06) * THREE.MathUtils.smoothstep(rise, .06, .13)
+    * (1 - THREE.MathUtils.smoothstep(rise, .21, .32));
+}
+
 // A soft footprint between each heel and toe. Interpolate the height so
 // a lifted heel loses its contact shadow before the planted toe does.
 function soleShadow(anchors: THREE.Vector3[], deck: number) {
@@ -72,7 +84,7 @@ export function createVeilContact(model: THREE.Object3D, root: THREE.Group, deck
   if (shadow) scene?.add(shadow);
   const parentScale = hips.parent?.getWorldScale(new THREE.Vector3()).y ?? 1;
 
-  return (active = true) => {
+  return (active = true, learnedLift?: number) => {
     if (shadow) shadow.visible = active;
     if (!active) return;
     root.updateMatrixWorld(true);
@@ -95,7 +107,9 @@ export function createVeilContact(model: THREE.Object3D, root: THREE.Group, deck
     const extension = hipsY - deck - gap;
     const metricClip = parentScale < .02 && hips.position.y > 0 && hips.position.y < 2;
     const airborne = Math.max(0, metricClip ? hips.position.y - extension : hipsY - restHips);
-    const correction = THREE.MathUtils.clamp(gap - airborne, -.08, .48);
+    const correction = learnedLift === undefined
+      ? THREE.MathUtils.clamp(gap - airborne, -.08, .48)
+      : gap - learnedLift;
     root.position.y -= correction;
     for (const p of anchors) p.y -= correction;
     if (shadow) {

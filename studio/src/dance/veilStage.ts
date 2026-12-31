@@ -255,7 +255,8 @@ export function createVeilStage(scene: THREE.Scene, deck: number, camera: THREE.
       glow.value = reduced ? 1 : THREE.MathUtils.damp(glow.value, (drop ? 1.34 : 1) * exposure + pulse * .16, 6, dt);
       if (cue && motion) {
         const gust = motion.gust(time.value);
-        const force = reduced ? 0 : .018 + .039 * gust + .016 * lift.value;
+        const scale = direction?.energy === undefined ? 1 : .55 + direction.energy * .85;
+        const force = reduced ? 0 : (.018 + .039 * gust + .016 * lift.value) * scale;
         cue.wind.set(-force, force * (.16 + .21 * gust), -.16 * force);
       }
       // Reuse the density texture only once the swatch has loaded and is
