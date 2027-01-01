@@ -46,14 +46,23 @@ function smoothstep(x: number, min: number, max: number): number {
 const MAX_X = 4.6;
 const MIN_Z = -2.35;
 const MAX_Z = 2.15;
+export const LIGHTING_BOUNDS = {
+  maxX: MAX_X,
+  minZ: MIN_Z,
+  maxZ: MAX_Z,
+} as const;
 
 export function laneIndex(side: Side, lane: Lane): number {
   return (side < 0 ? 0 : 3) + (lane + 1);
 }
 
-function setClampedPoint(out: LanePoint, x: number, z: number): void {
+export function clampLanePoint(out: LanePoint, x: number, z: number): void {
   out.x = clamp(x, -MAX_X, MAX_X);
   out.z = clamp(z, MIN_Z, MAX_Z);
+}
+
+function setClampedPoint(out: LanePoint, x: number, z: number): void {
+  clampLanePoint(out, x, z);
 }
 
 export function defaultLanePoints(): SixLanePoints {
@@ -173,6 +182,16 @@ function writePatternLanes(
     }
   }
   return out;
+}
+
+export function samplePatternLanesInto(
+  pattern: LightingPattern,
+  beat: number,
+  hot: boolean,
+  releaseOpen: number,
+  out: SixLanePoints,
+): SixLanePoints {
+  return writePatternLanes(pattern, beat, hot, releaseOpen, out);
 }
 
 export function samplePatternLanes(
