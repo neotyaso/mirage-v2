@@ -11,6 +11,9 @@ export type Cut = {
   naturalHands?: boolean;
   poseAt?: number;
   energy?: number;
+  // Confidence-weighted bar estimates for lighting only.
+  lowAccent?: number;
+  highAccent?: number;
   acting?: "reveal" | "wink" | "wistful" | "resolve" | "farewell";
 };
 export type Direction = Cut & { progress: number; index: number };

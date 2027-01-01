@@ -12,6 +12,7 @@ export function planBar(map: MusicMap, index: number, frames: MotionFrame[]): Cu
   const hit = frames.find(frame => frame.pose && frame.facing > .65);
   const pose = hit !== undefined;
   const rapid = frames.filter(f => f.speed > .94).length > .28*frames.length;
+  const confidence = bar.accentConfidence ?? 0;
   const base: Cut = {
     beat: 4*index,
     shot: "dolly_in",
@@ -20,6 +21,8 @@ export function planBar(map: MusicMap, index: number, frames: MotionFrame[]): Cu
     naturalHands: true,
     poseAt: hit && ((hit.time - map.firstBeat)*map.bpm/240 - index),
     energy: bar.energy,
+    lowAccent: (bar.lowAccent ?? 0) * confidence,
+    highAccent: (bar.highAccent ?? 0) * confidence,
   };
   if (drop && previous?.id !== "drop") return { ...base, shot: "wide_pull", light: "gold", look: pose ? "lens" : undefined };
   if (base.blackout && (rapid || !facing)) return { ...base, shot: "dolly_in" };

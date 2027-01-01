@@ -1,5 +1,8 @@
 // Run from studio with node --import tsx scripts/testVeilStage.ts
-import { createVeilConcert } from "../src/dance/veilConcert";
+import { concertGLSL, createVeilConcert } from "../src/dance/veilConcert";
+import { LANES, SIDES, type LightingPattern } from "../src/dance/lightingPatterns";
+import { veilSpotTargets } from "../src/dance/stageScene";
+import { sectionAtBar, TRACKS } from "../src/dance/show";
 import { DanceAudio } from "../src/dance/audio";
 import { directionAt, scores } from "../src/dance/direction";
 import assert from "node:assert/strict";
@@ -217,3 +220,250 @@ for (const fps of [30, 60, 120]) {
   assert.equal(rig.wash.length(), 0);
 }
 console.log("VEIL dimmer, moving spots, close shots and reset passed at 30/60/120 Hz");
+
+// Compatibility with unchanged veilFocus and veilLacquer shaders and uniforms.
+for (const token of [
+  "uniform float landingZ;",
+  "uniform vec4 wash;",
+  "uniform vec3 gel;",
+  "uniform vec4 laneInner;",
+  "uniform vec4 laneCenter;",
+  "uniform vec4 laneOuter;",
+  "vec3 lamp(float side, float lane)",
+  "vec3 landing(float side, float lane)",
+  "float profile(float r2, float lane)",
+]) {
+  assert.ok(concertGLSL.includes(token), "concertGLSL missing " + token);
+}
+
+function glslLanding(rig: ReturnType<typeof createVeilConcert>, side: -1 | 1, lane: -1 | 0 | 1) {
+  const { wash, landingZ, laneInner, laneCenter, laneOuter } = rig.uniforms;
+  const pair = lane < -.5 ? laneInner.value : lane > .5 ? laneOuter.value : laneCenter.value;
+  const dx = side < 0 ? pair.x : pair.z;
+  const dz = side < 0 ? pair.y : pair.w;
+  return new THREE.Vector3(
+    side * (wash.value.x + lane * wash.value.y) + dx,
+    .14,
+    landingZ.value - lane * .52 + dz,
+  );
+}
+
+function assertSixLanesValid(rig: ReturnType<typeof createVeilConcert>, label: string) {
+  for (const side of SIDES) {
+    const pts = LANES.map(lane => {
+      const p = rig.landing(side, lane);
+      const shaderPt = glslLanding(rig, side, lane);
+      assert.ok(p.distanceTo(shaderPt) < 1e-6, `${label}: TS/GLSL mismatch (${side},${lane})`);
+      assert.ok(p.toArray().every(Number.isFinite), `${label}: non-finite (${side},${lane})`);
+      assert.equal(p.y, .14);
+      assert.ok(Math.abs(p.x) <= 4.65 && p.z >= -2.4 && p.z <= 2.2, `${label}: out of deck (${side},${lane})`);
+      return p;
+    });
+    for (let i = 0; i < pts.length; i++) {
+      for (let j = i + 1; j < pts.length; j++) {
+        assert.ok(pts[i].distanceTo(pts[j]) > .3, `${label}: lanes ${i}/${j} collapsed on side ${side}`);
+      }
+    }
+  }
+  const liveTargets = veilSpotTargets(rig, 1, .14);
+  assert.ok(liveTargets.right.distanceTo(rig.landing(1, 0)) < 1e-6, `${label}: right spot misaligned`);
+  assert.ok(liveTargets.left.distanceTo(rig.landing(-1, 0)) < 1e-6, `${label}: left spot misaligned`);
+  const restTargets = veilSpotTargets(rig, 0, .14);
+  assert.equal(restTargets.right.distanceTo(new THREE.Vector3(0, 1, 0)), 0);
+  assert.equal(restTargets.left.distanceTo(new THREE.Vector3(0, 1, 0)), 0);
+}
+
+type Checkpoint = { pattern: LightingPattern; values: number[] };
+function captureRig(rig: ReturnType<typeof createVeilConcert>): Checkpoint {
+  const values = [
+    ...rig.wash.toArray(),
+    rig.uniforms.landingZ.value,
+    rig.silhouette,
+    rig.release,
+  ];
+  for (const side of SIDES) {
+    for (const lane of LANES) {
+      const p = rig.landing(side, lane);
+      values.push(p.x, p.z);
+    }
+  }
+  return { pattern: rig.pattern, values };
+}
+
+function runSequence(fps: number, rig = createVeilConcert()) {
+  const checkpoints = new Map<number, Checkpoint>();
+  const patterns = new Set<LightingPattern>();
+  let silhouetteRises = 0;
+  let silhouetteFalls = 0;
+  let prevSil = 0;
+  let peakRelease = 0;
+  let maxWaveAsymX = 0;
+  let maxWaveAsymZ = 0;
+
+  function stepRange(first: number, end: number, drop: boolean, onStep?: (beat: number) => void) {
+    const steps = Math.round((end - first) * fps / 2);
+    for (let i = 0; i < steps; i++) {
+      const beat = first + i * 2 / fps;
+      rig.update(1 / fps, beat, drop, directionAt("neon", beat, 60));
+      patterns.add(rig.pattern);
+      onStep?.(beat);
+    }
+  }
+
+  stepRange(24, 32, false, beat => {
+    if (beat < 28) assert.equal(rig.silhouette, 0, `silhouette started too early at beat ${beat}`);
+    if (prevSil < .5 && rig.silhouette >= .5) silhouetteRises++;
+    if (prevSil >= .5 && rig.silhouette < .5) silhouetteFalls++;
+    prevSil = rig.silhouette;
+  });
+  assert.ok(rig.silhouette > .85, `expected rim silhouette peak at beat 32 (${fps} Hz)`);
+  assert.ok(rig.wash.w > .8 && rig.wash.z < .01);
+  assertSixLanesValid(rig, `blackout@${fps}`);
+  checkpoints.set(32, captureRig(rig));
+
+  stepRange(32, 33, true, () => {
+    if (prevSil < .5 && rig.silhouette >= .5) silhouetteRises++;
+    if (prevSil >= .5 && rig.silhouette < .5) silhouetteFalls++;
+    prevSil = rig.silhouette;
+    peakRelease = Math.max(peakRelease, rig.release);
+  });
+  assert.equal(rig.pattern, "fan");
+  assert.ok(peakRelease > .4, `expected drop release surge (${fps} Hz)`);
+  assert.ok(rig.silhouette < .05, `expected silhouette released by beat 33 (${fps} Hz)`);
+  assert.ok(rig.landing(1, 1).x > rig.landing(1, 0).x && rig.landing(1, 0).x > rig.landing(1, -1).x);
+  assertSixLanesValid(rig, `fan@${fps}`);
+  checkpoints.set(33, captureRig(rig));
+
+  stepRange(33, 36, true);
+  assert.equal(rig.pattern, "cross");
+  assert.ok(rig.landing(1, 0).x < 0 && rig.landing(-1, 0).x > 0 && rig.landing(1, 0).z > 0);
+  assert.ok(rig.release < .15 && rig.silhouette < .01);
+  assertSixLanesValid(rig, `cross@${fps}`);
+  checkpoints.set(36, captureRig(rig));
+
+  stepRange(36, 44, true);
+  assert.equal(rig.pattern, "converge");
+  assert.ok(Math.abs(rig.landing(1, 0).x) < .7);
+  assertSixLanesValid(rig, `converge@${fps}`);
+  checkpoints.set(44, captureRig(rig));
+
+  stepRange(44, 54, true, beat => {
+    if (beat >= 49) {
+      const r = rig.landing(1, 0), l = rig.landing(-1, 0);
+      maxWaveAsymX = Math.max(maxWaveAsymX, Math.abs(r.x + l.x));
+      maxWaveAsymZ = Math.max(maxWaveAsymZ, Math.abs(r.z - l.z));
+    }
+  });
+  assert.equal(rig.pattern, "wave");
+  assert.ok(maxWaveAsymX > .3 && maxWaveAsymZ > .2, `wave must be asymmetric (${fps} Hz)`);
+  assertSixLanesValid(rig, `wave@${fps}`);
+  checkpoints.set(54, captureRig(rig));
+
+  stepRange(54, 62, true);
+  assert.ok(rig.wash.z < .01 && rig.release < .01);
+  checkpoints.set(62, captureRig(rig));
+
+  assert.equal(silhouetteRises, 1, `expected exactly one rim silhouette rise (${fps} Hz)`);
+  assert.equal(silhouetteFalls, 1, `expected exactly one rim silhouette release (${fps} Hz)`);
+  for (const required of ["fan", "cross", "converge", "wave"] as const) {
+    assert.ok(patterns.has(required), `missing pattern ${required} (${fps} Hz)`);
+  }
+  return { rig, checkpoints };
+}
+
+const runs = new Map<number, ReturnType<typeof runSequence>>();
+for (const fps of [30, 60, 120]) {
+  const first = runSequence(fps);
+  runs.set(fps, first);
+  // Reset restores every uniform and internal envelope, and replay is bit-exact.
+  first.rig.update(1 / fps, 62, false);
+  assert.equal(first.rig.wash.length(), 0);
+  assert.equal(first.rig.uniforms.landingZ.value, -1.18);
+  assert.equal(first.rig.uniforms.laneInner.value.length(), 0);
+  assert.equal(first.rig.uniforms.laneCenter.value.length(), 0);
+  assert.equal(first.rig.uniforms.laneOuter.value.length(), 0);
+  assert.equal(first.rig.silhouette, 0);
+  assert.equal(first.rig.release, 0);
+  assert.equal(first.rig.pattern, "fan");
+  const replay = runSequence(fps, first.rig);
+  for (const [beat, expected] of first.checkpoints) {
+    const actual = replay.checkpoints.get(beat)!;
+    assert.equal(actual.pattern, expected.pattern);
+    assert.deepEqual(actual.values, expected.values, `non-deterministic after reset at beat ${beat} (${fps} Hz)`);
+  }
+}
+
+// Verify 30 / 60 / 120 Hz convergence across all transition checkpoints.
+for (const [fpsA, fpsB, tol] of [[30, 120, .09], [60, 120, .045]] as const) {
+  const a = runs.get(fpsA)!.checkpoints;
+  const b = runs.get(fpsB)!.checkpoints;
+  for (const [beat, ca] of a) {
+    const cb = b.get(beat)!;
+    assert.equal(ca.pattern, cb.pattern, `pattern mismatch ${fpsA}/${fpsB} Hz at beat ${beat}`);
+    for (let i = 0; i < ca.values.length; i++) {
+      assert.ok(
+        Math.abs(ca.values[i] - cb.values[i]) < tol,
+        `rate drift ${fpsA}/${fpsB} Hz at beat ${beat} idx ${i}: ${ca.values[i]} vs ${cb.values[i]}`,
+      );
+    }
+  }
+}
+
+// Full 60-bar pass: verify dusk/closeup protection and no-strobe smoothness.
+{
+  const rig = createVeilConcert();
+  const fps = 60;
+  let prevZ = 0;
+  let prevDz = 0;
+  let strobeReversals = 0;
+  const totalSteps = 240 * fps / 2;
+  for (let i = 0; i < totalSteps; i++) {
+    const beat = i * 2 / fps;
+    const section = sectionAtBar(TRACKS.neon, Math.floor(beat / 4));
+    const cue = directionAt("neon", beat, 60)!;
+    rig.update(1 / fps, beat, section.id === "drop", cue);
+    const dz = rig.wash.z - prevZ;
+    assert.ok(Math.abs(dz) * fps < 18, `abrupt brightness jump at beat ${beat}`);
+    if (Math.abs(dz) > .015 && Math.abs(prevDz) > .015 && Math.sign(dz) !== Math.sign(prevDz)) {
+      strobeReversals++;
+    }
+    prevDz = dz;
+    prevZ = rig.wash.z;
+    if (cue.light === "dusk") {
+      assert.ok(rig.silhouette < .01, `dusk must not trigger rim silhouette at beat ${beat}`);
+    }
+    if ((cue.shot === "portrait" || cue.shot === "closeup_pan") && beat - cue.beat > 1.5) {
+      assert.ok(rig.wash.z < .02 && rig.release < .02, `closeup not protected at beat ${beat}`);
+    }
+  }
+  assert.equal(strobeReversals, 0, "unexpected rapid brightness reversal (strobe)");
+}
+
+// Verify 4-beat auto-direction style blackout -> drop release and NaN/dt safety.
+{
+  const rig = createVeilConcert();
+  const fps = 60;
+  let peakRelease = 0;
+  for (let i = 0; i < 4 * fps / 2; i++) {
+    const beat = i * 2 / fps;
+    rig.update(1 / fps, beat, false, {
+      beat: 0, shot: "dolly_in", light: "rouge", blackout: true, energy: .75, index: 0, progress: beat / 4,
+    });
+    if (beat < 2.5) assert.equal(rig.silhouette, 0);
+  }
+  assert.ok(rig.silhouette > .8 && rig.wash.w > .75 && rig.wash.z < .02);
+  for (let i = 0; i < 4 * fps / 2; i++) {
+    const beat = 4 + i * 2 / fps;
+    rig.update(1 / fps, beat, true, {
+      beat: 4, shot: "wide_pull", light: "gold", energy: .9, index: 1, progress: (beat - 4) / 4,
+    });
+    peakRelease = Math.max(peakRelease, rig.release);
+  }
+  assert.ok(peakRelease > .35 && rig.silhouette < .01 && rig.wash.z > .65);
+  rig.update(Number.NaN, Number.NaN, true, {
+    beat: 8, shot: "low_hero", light: "gold", index: 2, progress: Number.NaN,
+  });
+  assert.ok(rig.wash.toArray().every(Number.isFinite));
+  assertSixLanesValid(rig, "nan-guard");
+}
+console.log("VEIL 6-lane patterns, spot alignment, rim silhouette release, closeup/no-strobe and 30/60/120 Hz determinism passed");

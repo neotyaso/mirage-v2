@@ -15,7 +15,9 @@
 
 [本番ビルドの無音動画](../../docs/stage-concepts/mirage/veil/concert.mp4) ・ [19秒の逆光](../../docs/stage-concepts/mirage/veil/spotlight.jpg) ・ [32秒のウインク](../../docs/stage-concepts/mirage/veil/wink.jpg)
 
-- [veilConcert.ts](../../studio/src/dance/veilConcert.ts) は最初の拍からの経過拍数とカットの進行度から、左右3対の向き、開き幅、明るさ、背景の減光を決める。blackout を指定したカットの終盤で光を絞る。中央の2灯はThree.jsのスポットライトと連動し、合流時は手前へ振る。残る4灯は空気と床のシェーダーで近似する。床には光の着地点と視線方向に伸びるハイライトを描く。減動設定では追加の光を消す。
+- [lightingPatterns.ts](../../studio/src/dance/lightingPatterns.ts) と [veilConcert.ts](../../studio/src/dance/veilConcert.ts) は6本の着地点を個別に制御し、扇・交差・収束・ウェーブを切り替える。空気と床は同じ座標を参照し、中央2灯は実スポットとも同期する。暗転終盤に輪郭を残し、ドロップで開く。顔の寄りでは光の筋を抑え、減動設定で追加照明をリセットする。
+- [veilAtmosphere.ts](../../studio/src/dance/veilAtmosphere.ts) は既存の背景描画で光の散乱と距離減衰を近似する。中央の頭部付近と光の重なりを抑える。人物の移動には追従しない。Chromeの映像比較で芯の広がりを0.036から0.031、霞の強度を0.34から0.27に調整。暗転時は背景を最大32%追加減光した。
+- 2027-01-01 本番版のChromeで標準曲の横画面（1600×900）と学習曲の縦画面（720×1280）を確認。縦画面はデスクトップでの再現。実機のGPU時間・発熱は未計測。上の動画は変更前の記録。
 - 顔に寄る5カットの acting は、伏し目から笑顔になる reveal、片眉を上げる wink、流し目と困り眉の wistful、笑みを引く resolve、最後に目を伏せる farewell。目を先に動かして首と肩を遅らせ、カメラ目線の最中は自動瞬きを弱める。[両目が閉じた原因と対策](face-morphs.md)も参照。
 - 30、60、120Hz相当の時間刻みで光の開閉とリセットを、実モデルで5種の演技をテスト。Chrome本番版の冒頭34秒で微笑み、光の交差、ウインクを確認した。
 

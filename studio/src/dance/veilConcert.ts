@@ -1,7 +1,17 @@
 import * as THREE from "three";
 import type { Direction } from "./direction";
+import {
+  defaultLanePoints,
+  evaluateVeilLighting,
+  laneIndex,
+  type Lane,
+  type LanePoint,
+  type LightingPattern,
+  type Side,
+} from "./lightingPatterns";
 
 const smoothstep = THREE.MathUtils.smoothstep;
+const clamp = THREE.MathUtils.clamp;
 const gels = {
   silk: new THREE.Color(0xff9162), pearl: new THREE.Color(0xffe9d3),
   gold: new THREE.Color(0xffc877), rouge: new THREE.Color(0xff5746), dusk: new THREE.Color(0x928cff),
@@ -10,38 +20,102 @@ const gels = {
 // The first pair follows the real spotlights. Two narrow pairs share the
 // haze and lacquer shaders without adding more lights to every GLB material.
 export function createVeilConcert() {
-  const wash = new THREE.Vector4(); // horizontal aim, fan width, brightness, backdrop dimmer
+  const wash = new THREE.Vector4(0, 0, 0, 0); // horizontal aim, fan width, brightness, backdrop dimmer
   const tint = new THREE.Color(0xffc877);
   const landingZ = { value: -1.18 };
-  const uniforms = { landingZ, wash: { value: wash }, gel: { value: tint } };
+  const laneInner = new THREE.Vector4(0, 0, 0, 0); // (leftDx, leftDz, rightDx, rightDz) for lane -1
+  const laneCenter = new THREE.Vector4(0, 0, 0, 0); // (leftDx, leftDz, rightDx, rightDz) for lane 0
+  const laneOuter = new THREE.Vector4(0, 0, 0, 0); // (leftDx, leftDz, rightDx, rightDz) for lane +1
+  const uniforms = {
+    landingZ,
+    wash: { value: wash },
+    gel: { value: tint },
+    laneInner: { value: laneInner },
+    laneCenter: { value: laneCenter },
+    laneOuter: { value: laneOuter },
+  };
+  const rest = defaultLanePoints();
+  const lanes = defaultLanePoints();
+  let pattern: LightingPattern = "fan";
+  let silhouette = 0;
+  let release = 0;
+  let armed = 0;
+
+  function packDelta(vec: THREE.Vector4, lane: Lane, left: LanePoint, right: LanePoint) {
+    const baseZ = landingZ.value - lane * .52;
+    vec.set(
+      left.x - (-1 * (wash.x + lane * wash.y)),
+      left.z - baseZ,
+      right.x - (wash.x + lane * wash.y),
+      right.z - baseZ,
+    );
+  }
+
   return {
     uniforms, wash, tint,
+    get pattern(): LightingPattern { return pattern; },
+    get silhouette(): number { return silhouette; },
+    get release(): number { return release; },
+    landing(side: Side, lane: Lane, out = new THREE.Vector3()) {
+      const pair = lane < -.5 ? laneInner : lane > .5 ? laneOuter : laneCenter;
+      const dx = side < 0 ? pair.x : pair.z;
+      const dz = side < 0 ? pair.y : pair.w;
+      return out.set(side * (wash.x + lane * wash.y) + dx, .14, landingZ.value - lane * .52 + dz);
+    },
     update(dt: number, beat: number, drop: boolean, cue?: Direction) {
       if (!cue) {
         landingZ.value = -1.18;
         wash.set(0, 0, 0, 0);
+        laneInner.set(0, 0, 0, 0);
+        laneCenter.set(0, 0, 0, 0);
+        laneOuter.set(0, 0, 0, 0);
         tint.copy(gels.silk);
+        for (let i = 0; i < lanes.length; i++) Object.assign(lanes[i], rest[i]);
+        pattern = "fan";
+        silhouette = 0;
+        release = 0;
+        armed = 0;
         return;
       }
-      const k = 1 - Math.exp(-dt * 9);
-      const breath = smoothstep(cue.progress, .68, .98);
-      const open = smoothstep(cue.progress, 0, .24);
+      const safeDt = Math.max(0, Number.isFinite(dt) ? dt : 0);
+      const k = 1 - Math.exp(-safeDt * 9);
+      const kEnv = 1 - Math.exp(-safeDt * 10);
       const close = cue.shot === "portrait" || cue.shot === "closeup_pan";
-      const anticipation = cue.blackout;
-      const hot = drop && !close;
-      const phase = Math.cos(beat * Math.PI / 4);
-      const lift = .5 - .5 * Math.cos(beat * Math.PI / 2);
-      const aim = .76 + .94 * phase + (1 - open) * .75;
-      const fan = hot ? .85 + .48 * lift : .42;
-      const strength = hot ? .96 + .24 * phase + .21 * (1 - lift) : close ? 0 : .14;
-      const dim = anticipation ? .15 + .76 * breath : cue.light === "dusk" ? .72
-        : close ? .55 : hot ? .46 : 0;
-      wash.x += (aim - wash.x) * k;
-      landingZ.value = -1.18 + 2.55 * (1 - smoothstep(Math.abs(wash.x), .12, 1.2));
-      wash.y += (fan - wash.y) * k;
-      wash.z += (strength - wash.z) * k;
-      wash.w += (dim - wash.w) * k;
+      const anticipation = Boolean(cue.blackout);
+      const hot = drop && !close && !anticipation;
+      const progress = clamp(Number.isFinite(cue.progress) ? cue.progress : 0, 0, 1);
+
+      const silhouetteTarget = anticipation ? smoothstep(progress, .68, .94) : 0;
+      silhouette += (silhouetteTarget - silhouette) * kEnv;
+      if (anticipation) {
+        armed += (Math.max(armed, silhouetteTarget) - armed) * kEnv;
+      } else if (hot) {
+        armed *= Math.exp(-safeDt * 2.8);
+      } else {
+        armed *= Math.exp(-safeDt * 6);
+      }
+      const releaseTarget = hot ? armed : 0;
+      release += (releaseTarget - release) * kEnv;
+
+      const target = evaluateVeilLighting(beat, drop, cue, release);
+      for (let i = 0; i < 6; i++) {
+        lanes[i].x += (target.lanes[i].x - lanes[i].x) * k;
+        lanes[i].z += (target.lanes[i].z - lanes[i].z) * k;
+      }
+
+      const lIn = lanes[laneIndex(-1, -1)], lMid = lanes[laneIndex(-1, 0)], lOut = lanes[laneIndex(-1, 1)];
+      const rIn = lanes[laneIndex(1, -1)], rMid = lanes[laneIndex(1, 0)], rOut = lanes[laneIndex(1, 1)];
+      wash.x = .5 * (rMid.x - lMid.x);
+      wash.y = .25 * ((rOut.x - rIn.x) - (lOut.x - lIn.x));
+      landingZ.value = .5 * (lMid.z + rMid.z);
+      packDelta(laneInner, -1, lIn, rIn);
+      packDelta(laneCenter, 0, lMid, rMid);
+      packDelta(laneOuter, 1, lOut, rOut);
+
+      wash.z += (target.strength - wash.z) * k;
+      wash.w += (target.dim - wash.w) * k;
       tint.lerp(gels[cue.light], k);
+      pattern = target.pattern;
     },
   };
 }
@@ -50,11 +124,16 @@ export const concertGLSL = `
   uniform float landingZ;
   uniform vec4 wash;
   uniform vec3 gel;
+  uniform vec4 laneInner;
+  uniform vec4 laneCenter;
+  uniform vec4 laneOuter;
   vec3 lamp(float side, float lane) {
     return vec3(side * (3.6 + lane * .17), 4.55, -4.15);
   }
   vec3 landing(float side, float lane) {
-    return vec3(side * (wash.x + lane * wash.y), .14, landingZ - lane * .52);
+    vec4 pair = lane < -.5 ? laneInner : (lane > .5 ? laneOuter : laneCenter);
+    vec2 delta = side < 0. ? pair.xy : pair.zw;
+    return vec3(side * (wash.x + lane * wash.y) + delta.x, .14, landingZ - lane * .52 + delta.y);
   }
   float profile(float r2, float lane) {
     float core = exp(-r2);

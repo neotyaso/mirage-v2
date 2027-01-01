@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { concertGLSL, createVeilConcert } from "./veilConcert";
+import { atmosphereGLSL } from "./veilAtmosphere";
 import { throughSilk } from "./veilLight";
 
 // Render only the far cloth, apron and sky into this plate. Neither the
@@ -37,22 +38,7 @@ export function createVeilFocus(stage: THREE.Group, rear: THREE.Mesh[], light: T
       uniform sampler2D backgroundPlate;
       uniform vec2 spread;
       ${concertGLSL}
-      // Closest approach between the view ray and a tapered shaft in stage space.
-      float shaftLight(vec3 ray, float side, float lane) {
-        vec3 offset = cameraPosition - lamp(side, lane);
-        vec3 axis = normalize(landing(side, lane) - lamp(side, lane));
-        float alignment = dot(ray, axis);
-        float t = (alignment * dot(offset, axis) - dot(offset, ray))
-          / max(.001, 1. - alignment * alignment);
-        vec3 q = offset + t * ray;
-        float depth = max(0., dot(q, axis));
-        vec3 delta = q - depth * axis;
-        float width = (.031 + .036 * depth) * (1. - .58 * abs(lane));
-        float beam = profile(dot(delta,delta) / (width*width), lane);
-        float altitude = cameraPosition.y + t * ray.y;
-        return beam * smoothstep(0., .5, t) * smoothstep(.04, .42, altitude)
-          * smoothstep(0., .8, depth) * (.52 + .48 * smoothstep(.1, 2., altitude));
-      }
+      ${atmosphereGLSL}
       varying vec2 st;
       varying vec3 look;
       void main() {
@@ -81,12 +67,9 @@ export function createVeilFocus(stage: THREE.Group, rear: THREE.Mesh[], light: T
         float spill = exp(-dot(falloff, falloff) - 1.5 * occlusion(cameraPosition + along));
         float relief = smoothstep(.09, .87, color.r);
         color += vec3(.68, .141, .065) * spill * (.12 + .88 * relief);
+        color *= 1. - .32 * smoothstep(.74, .91, wash.w);
         if (wash.z > .001) {
-          float shafts = 0.;
-          for (int i = -1; i <= 1; ++i) {
-            shafts += shaftLight(dir, -1., float(i)) + shaftLight(dir, 1., float(i));
-          }
-          color += (gel + .055) * (1.68 * shafts * wash.z);
+          color += veilAtmosphere(dir);
         }
         gl_FragColor = vec4(color, 1.);
       }

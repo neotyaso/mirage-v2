@@ -1,5 +1,6 @@
 import type { Direction } from "./direction";
 import { createVeilStage } from "./veilStage";
+import type { createVeilConcert } from "./veilConcert";
 import type { VeilPortrait } from "./veilPortrait";
 import { createStageSplats } from "./stageSplats";
 import * as THREE from "three";
@@ -20,6 +21,22 @@ const looks = {
   dusk:  { rim: 0x9879fe, edge: 0xd25292, exposure: .38, key: 1.18, sweep: .18 },
   rouge: { rim: 0xff3924, edge: 0xff472b, exposure: .79, key: .96, sweep: .75 },
 };
+
+export function veilSpotTargets(
+  rig: Pick<ReturnType<typeof createVeilConcert>, "landing">,
+  live: number,
+  deck: number,
+  rightOut = new THREE.Vector3(),
+  leftOut = new THREE.Vector3(),
+) {
+  const right = rig.landing(1, 0, rightOut);
+  const left = rig.landing(-1, 0, leftOut);
+  const y = 1 + (deck - 1) * live;
+  right.set(right.x * live, y, right.z * live);
+  left.set(left.x * live, y, left.z * live);
+  return { right, left };
+}
+
 export function createStageScene(host: HTMLDivElement, deck: number) {
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x000000);
@@ -167,7 +184,7 @@ export function createStageScene(host: HTMLDivElement, deck: number) {
   const gel = new THREE.Color(), gelPos = new THREE.Vector3();
   return { isVeil, portrait, scene, camera, renderer, composer, loadSpark: splats.loadSpark, contactShadow, disposeScene,
     updateLights(dt: number, section: TrackSection | null, beat: number, pulse: number, reduced: boolean, direction?: Direction) {
-      const look = looks[direction?.light ?? "silk"];
+      const look = looks[reduced ? "silk" : (direction?.light ?? "silk")];
       stage.update(dt, section?.id ?? null, pulse, reduced, look.exposure, beat, direction);
       spotA.intensity = 44 + (reduced ? 0 : pulse * 15);
       spotB.intensity = 32 + (reduced ? 0 : pulse * 12);
@@ -178,30 +195,33 @@ export function createStageScene(host: HTMLDivElement, deck: number) {
         rimLight.color.lerp(gel.setHex(look.rim), k);
         portrait.edge.color.lerp(gel.setHex(look.edge), k);
         const { wash, tint } = cue.rig;
-        const blackout = THREE.MathUtils.smoothstep(wash.w, .72, .91);
-        const sweep = Math.sin(beat * Math.PI / 8) * look.sweep;
+        const close = direction?.shot === "portrait" || direction?.shot === "closeup_pan";
+        const sil = reduced ? 0 : cue.rig.silhouette;
+        const release = reduced ? 0 : cue.rig.release;
+        const blackout = Math.max(sil, THREE.MathUtils.smoothstep(wash.w, .76, .91));
+        const sweep = reduced ? 0 : Math.sin(beat * Math.PI / 8) * look.sweep;
         const live = THREE.MathUtils.smoothstep(wash.z, .16, .65);
-        const lift = 1 - .88 * blackout;
-        front.intensity = 1.15 * lift * (1 - .56 * live);
-        faceFill.intensity = .75 * lift;
-        bloom.strength = .025 + .095 * live;
-        key.position.x = THREE.MathUtils.lerp(key.position.x, direction ? 2.5 + 2.1*sweep : 2.5, k);
-        rimLight.position.x = -3 + wash.z * 1.3 * sweep;
-        portrait.edge.position.x = 4 + wash.z * 1.5 * sweep;
+        const liftFront = 1 - (close ? .74 : .88) * blackout;
+        const liftFace = 1 - (close ? .56 : .84) * blackout;
+        const liftKey = 1 - (close ? .76 : .88) * blackout;
+        front.intensity = 1.15 * liftFront * (1 - .56 * live);
+        faceFill.intensity = .75 * liftFace;
+        bloom.strength = .025 + .085 * live + .022 * release + .02 * sil;
+        key.position.x = THREE.MathUtils.lerp(key.position.x, direction && !reduced ? 2.5 + 2.1 * sweep : 2.5, k);
+        rimLight.position.x = -3 + wash.z * 1.3 * sweep - .55 * sil;
+        portrait.edge.position.x = 4 + wash.z * 1.5 * sweep + .45 * sil;
         spotA.position.set(3.2, 5.4, 1.6).lerp(gelPos.set(3.6, 4.55, -4.15), live);
         spotB.position.set(-3.2, 4.6, -1.2).lerp(gelPos.set(-3.6, 4.55, -4.15), live);
-        spotA.target.position.set(wash.x * live, 1 + (deck - 1) * live, cue.rig.uniforms.landingZ.value * live);
-        spotB.target.position.copy(spotA.target.position);
-        spotB.target.position.x *= -1;
+        veilSpotTargets(cue.rig, live, deck, spotA.target.position, spotB.target.position);
         spotA.color.setHex(0xffdbc9).lerp(tint, live);
         spotB.color.setHex(0xff4926).lerp(tint, live);
         spotA.angle = .6 - .43 * live;
         spotB.angle = .55 - .38 * live;
-        spotA.intensity = spotA.intensity * lift + 340 * live * wash.z;
-        spotB.intensity = spotB.intensity * lift + 340 * live * wash.z;
-        key.intensity = THREE.MathUtils.lerp(key.intensity, (1.04 * look.key + .35 * light) * lift, k);
-        rimLight.intensity = 4.8 + 3.8 * light + 4 * live + 2.8 * blackout;
-        portrait.edge.intensity = 3.1 + 3.3 * light + 3 * live;
+        spotA.intensity = spotA.intensity * liftFront + (340 + 45 * release) * live * wash.z;
+        spotB.intensity = spotB.intensity * liftFront + (340 + 45 * release) * live * wash.z;
+        key.intensity = THREE.MathUtils.lerp(key.intensity, (1.04 * look.key + .35 * light + .12 * release) * liftKey, k);
+        rimLight.intensity = 4.8 + 3.8 * light + 4 * live + 4.4 * sil + 1.6 * blackout * (1 - sil) + 1.2 * release;
+        portrait.edge.intensity = 3.1 + 3.3 * light + 3 * live + 2.8 * sil + .9 * release;
       }
       concert?.(dt, section, beat, pulse, reduced);
     },
