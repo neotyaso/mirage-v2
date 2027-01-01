@@ -1,8 +1,9 @@
 import * as THREE from "three";
 import type { Direction } from "./direction";
 import {
+  createLightingScratch,
   defaultLanePoints,
-  evaluateVeilLighting,
+  evaluateVeilLightingInto,
   laneIndex,
   type Lane,
   type LanePoint,
@@ -36,6 +37,7 @@ export function createVeilConcert() {
   };
   const rest = defaultLanePoints();
   const lanes = defaultLanePoints();
+  const lightingScratch = createLightingScratch();
   let pattern: LightingPattern = "fan";
   let silhouette = 0;
   let release = 0;
@@ -70,7 +72,10 @@ export function createVeilConcert() {
         laneCenter.set(0, 0, 0, 0);
         laneOuter.set(0, 0, 0, 0);
         tint.copy(gels.silk);
-        for (let i = 0; i < lanes.length; i++) Object.assign(lanes[i], rest[i]);
+        for (let i = 0; i < lanes.length; i++) {
+          lanes[i].x = rest[i].x;
+          lanes[i].z = rest[i].z;
+        }
         pattern = "fan";
         silhouette = 0;
         release = 0;
@@ -97,7 +102,7 @@ export function createVeilConcert() {
       const releaseTarget = hot ? armed : 0;
       release += (releaseTarget - release) * kEnv;
 
-      const target = evaluateVeilLighting(beat, drop, cue, release);
+      const target = evaluateVeilLightingInto(beat, drop, cue, release, lightingScratch);
       for (let i = 0; i < 6; i++) {
         lanes[i].x += (target.lanes[i].x - lanes[i].x) * k;
         lanes[i].z += (target.lanes[i].z - lanes[i].z) * k;
