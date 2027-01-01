@@ -8,7 +8,7 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
 const hook = registerHooks({
   resolve(specifier, context, next) {
-    if ((context.parentURL?.endsWith("/mixamo.ts") || context.parentURL?.endsWith("/veilContact.ts")) && specifier.startsWith("./")) specifier += ".ts";
+    if ((context.parentURL?.endsWith("/mixamo.ts") || context.parentURL?.endsWith("/veilContact.ts") || context.parentURL?.endsWith("/veilArtist.ts")) && specifier.startsWith("./")) specifier += ".ts";
     const result = next(specifier, context);
     return specifier.endsWith(".ts") ? { ...result, format: "module-typescript" } : result;
   },
