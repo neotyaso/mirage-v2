@@ -4,7 +4,6 @@ import type { createVeilConcert } from "./veilConcert";
 import type { VeilPortrait } from "./veilPortrait";
 import { createStageSplats } from "./stageSplats";
 import * as THREE from "three";
-import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { EffectComposer } from "three/addons/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/addons/postprocessing/RenderPass.js";
 import { UnrealBloomPass } from "three/addons/postprocessing/UnrealBloomPass.js";
@@ -13,6 +12,7 @@ import { FXAAPass } from "three/addons/postprocessing/FXAAPass.js";
 import { createVoidStage } from "./voidStage";
 import type { TrackSection } from "./show";
 import { createConcertLights } from "./concertLights";
+import { createStageDisposer, createStageEnvironment } from "./stageResources";
 
 const looks = {
   silk:  { rim: 0xff8645, edge: 0xff6437, exposure: 1, key: 1, sweep: .25 },
@@ -52,8 +52,8 @@ export function createStageScene(host: HTMLDivElement, deck: number) {
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   host.appendChild(renderer.domElement);
 
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  const environment = createStageEnvironment(renderer, { sigma: 0.04 });
+  scene.environment = environment.texture;
   scene.environmentIntensity = 0.18;
 
   const splats = createStageSplats(scene, renderer);
@@ -67,7 +67,8 @@ export function createStageScene(host: HTMLDivElement, deck: number) {
   }
 
   // ライト
-  scene.add(new THREE.HemisphereLight(0x9fc6ff, 0x05060a, 0.4));
+  const hemiLight = new THREE.HemisphereLight(0x9fc6ff, 0x05060a, 0.4);
+  scene.add(hemiLight);
   // 顔と肌を青白くせず血色よく見せるための柔らかい暖色ポートレートフィル
   const faceFill = new THREE.DirectionalLight(0xfff1e2, 0.75);
   faceFill.position.set(0.3, 2.2, 3.0);
@@ -107,6 +108,7 @@ export function createStageScene(host: HTMLDivElement, deck: number) {
   const concert = isVeil ? null : createConcertLights(scene, deck);
   const cue = "cue" in stage ? stage.cue : undefined;
   let portrait: VeilPortrait | undefined;
+  let edgeLight: THREE.DirectionalLight | null = null;
   if (isVeil) {
     rimLight.color.setHex(0xff8645);
     rimLight.intensity = 4.8;
@@ -114,6 +116,7 @@ export function createStageScene(host: HTMLDivElement, deck: number) {
     scene.environmentIntensity = .32;
     const edge = new THREE.DirectionalLight(0xff6437, 3.1);
     edge.position.set(4, 1, -2.5);
+    edgeLight = edge;
     scene.add(edge);
     if (cue) portrait = { camera, key, rim: rimLight, edge, wind: cue.wind, trailing: new THREE.Vector3() };
     spotB.color.setHex(0xff4926);
@@ -144,7 +147,8 @@ export function createStageScene(host: HTMLDivElement, deck: number) {
   scene.add(contactShadow);
 
   const composer = new EffectComposer(renderer);
-  composer.addPass(new RenderPass(scene, camera));
+  const renderPass = new RenderPass(scene, camera);
+  composer.addPass(renderPass);
   const bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.3, 0.5, 1.02);
   if (isVeil) bloom.strength = 0.025;
   composer.addPass(bloom);
@@ -153,33 +157,21 @@ export function createStageScene(host: HTMLDivElement, deck: number) {
   const fxaa = portrait ? new FXAAPass() : null;
   if (fxaa) composer.addPass(fxaa);
 
-
-  function disposeScene() {
-    if ("dispose" in stage) stage.dispose();
-    splats.dispose();
-    bloom.dispose();
-    fxaa?.dispose();
-    output.dispose();
-    key.shadow.dispose();
-    scene.environment?.dispose();
-    composer.dispose();
-    pmrem.dispose();
-    scene.traverse((obj) => {
-      if (obj instanceof THREE.Mesh || obj instanceof THREE.Points || obj instanceof THREE.Line) {
-        obj.geometry?.dispose();
-        const material = obj.material;
-        const list = Array.isArray(material) ? material : [material];
-        const mapKeys = ["map", "normalMap", "roughnessMap", "metalnessMap", "emissiveMap", "aoMap"] as const;
-        for (const m of list) {
-          const textures = m as unknown as Record<string, THREE.Texture | undefined>;
-          for (const key of mapKeys) textures[key]?.dispose();
-          m.dispose();
-        }
-      }
-    });
-    renderer.dispose();
-    renderer.domElement.remove();
-  }
+  const ownedObjects: THREE.Object3D[] = [hemiLight, faceFill, rimLight, key, spotA, spotB, front, contactShadow];
+  if (edgeLight) ownedObjects.push(edgeLight);
+  const disposeScene = createStageDisposer({
+    scene,
+    renderer,
+    stage: "dispose" in stage ? stage : null,
+    splats,
+    environment,
+    composer,
+    renderPass,
+    bloom,
+    output,
+    fxaa,
+    ownedObjects,
+  });
 
   const gel = new THREE.Color(), gelPos = new THREE.Vector3();
   return { isVeil, portrait, scene, camera, renderer, composer, loadSpark: splats.loadSpark, contactShadow, disposeScene,
