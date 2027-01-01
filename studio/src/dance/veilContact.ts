@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { createFootPlantController, isFootPlantEnabled } from "./footPlant";
 
 // A change in camera scale can shift the entire hip track. Only preserve
 // a brief rise with lower samples on BOTH sides, within the same clip.
@@ -83,10 +84,18 @@ export function createVeilContact(model: THREE.Object3D, root: THREE.Group, deck
   const shadow = scene ? soleShadow(anchors, deck) : null;
   if (shadow) scene?.add(shadow);
   const parentScale = hips.parent?.getWorldScale(new THREE.Vector3()).y ?? 1;
+  const footPlant = isFootPlantEnabled() ? createFootPlantController() : null;
+  let lastPlantMs = -1;
 
   return (active = true, learnedLift?: number) => {
     if (shadow) shadow.visible = active;
-    if (!active) return;
+    if (!active) {
+      if (footPlant) {
+        footPlant.reset();
+        lastPlantMs = -1;
+      }
+      return;
+    }
     root.updateMatrixWorld(true);
     const hipsY = hips.getWorldPosition(point).y;
     let gap = Infinity;
@@ -112,6 +121,25 @@ export function createVeilContact(model: THREE.Object3D, root: THREE.Group, deck
       : gap - learnedLift;
     root.position.y -= correction;
     for (const p of anchors) p.y -= correction;
+    if (footPlant) {
+      if (learnedLift === undefined || !Number.isFinite(learnedLift)) {
+        footPlant.reset();
+        lastPlantMs = -1;
+      } else {
+        const nowMs = performance.now();
+        const dt = lastPlantMs < 0 ? 0 : (nowMs - lastPlantMs) / 1000;
+        lastPlantMs = nowMs;
+        const offset = footPlant.update(anchors, root.position.x, root.position.z, learnedLift, dt);
+        if (offset.x !== 0 || offset.z !== 0) {
+          root.position.x += offset.x;
+          root.position.z += offset.z;
+          for (const p of anchors) {
+            p.x += offset.x;
+            p.z += offset.z;
+          }
+        }
+      }
+    }
     if (shadow) {
       shadow.position.x = root.position.x;
       shadow.position.z = root.position.z;

@@ -1,9 +1,15 @@
+import { memo } from "react";
 import Link from "next/link";
 import { VoiceSelector } from "./VoiceSelector";
 import { MemoryPanel } from "./MemoryPanel";
 import type { DanceSession } from "./useDanceSession";
+import {
+  areMotionRequestPropsEqual,
+  areStageControlsPropsEqual,
+  areVisionMonitorPropsEqual,
+} from "./stageRefresh";
 
-export function StageControls({ controls, vision, stageLabel }: Pick<DanceSession, "controls" | "vision"> & { stageLabel: string }) {
+export const StageControls = memo(function StageControls({ controls, vision, stageLabel }: Pick<DanceSession, "controls" | "vision"> & { stageLabel: string }) {
   const { gemini, toggleTalk, talkConnecting, micOn, handleVoiceSelect, head3dgsOn,
     toggleHead, toggleMusic, head3dgsStatus, memoryVersion, playedSongsCount, memoryCompiling,
     lastMemoryNote, compileSessionMemory, generating, generateWalk, show, camFixed,
@@ -106,9 +112,9 @@ export function StageControls({ controls, vision, stageLabel }: Pick<DanceSessio
       </div>
     </header>
   );
-}
+}, areStageControlsPropsEqual);
 
-export function VisionMonitor({ vision }: Pick<DanceSession, "vision">) {
+export const VisionMonitor = memo(function VisionMonitor({ vision }: Pick<DanceSession, "vision">) {
   const { visionHudRef, visionPreviewOpen, visionDragging, visionPos, startVisionDrag,
     visionStatus, error, videoRef, setVisionPreviewOpen } = vision;
   return (
@@ -151,9 +157,9 @@ export function VisionMonitor({ vision }: Pick<DanceSession, "vision">) {
       {error && <p className="dj-vision-err">{error}</p>}
     </aside>
   );
-}
+}, areVisionMonitorPropsEqual);
 
-export function MotionRequest({ request }: Pick<DanceSession, "request">) {
+export const MotionRequest = memo(function MotionRequest({ request }: Pick<DanceSession, "request">) {
   const { sendMotion, learnedSource, lastMotion, setPromptMode, generating, promptMode,
     motionPrompt, setMotionPrompt, motionSeconds, setMotionSeconds, triggerSingleGpuWarmup } = request;
   return (
@@ -216,4 +222,4 @@ export function MotionRequest({ request }: Pick<DanceSession, "request">) {
       </div>
     </form>
   );
-}
+}, areMotionRequestPropsEqual);

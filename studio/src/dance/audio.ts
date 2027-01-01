@@ -17,22 +17,35 @@ export class DanceAudio {
   private startAt = 0;
   private externalBeat = -1;
   private cancelAnalysis?: () => void;
+  private fetchController: AbortController | null = null;
+  private fadingSource: AudioBufferSourceNode | null = null;
+  private stopTimer: ReturnType<typeof setTimeout> | null = null;
+  private beatTimers = new Set<ReturnType<typeof setTimeout>>();
+  private disposed = false;
   analysis?: MusicMap;
 
   private analyse(buffer: AudioBuffer, track?: TrackId): Promise<MusicMap | undefined> {
+    this.cancelAnalysis?.();
+    if (this.disposed) return Promise.resolve(undefined);
     return new Promise(resolve => {
       let worker: Worker | undefined;
       let settled = false;
       const finish = (result?: MusicMap) => {
         if (settled) return;
         settled = true;
-        clearTimeout(timer);
-        worker?.terminate();
-        this.cancelAnalysis = undefined;
+        globalThis.clearTimeout(timer);
+        if (worker) {
+          worker.onmessage = null;
+          worker.onerror = null;
+          worker.terminate();
+          worker = undefined;
+        }
+        if (this.cancelAnalysis === cancel) this.cancelAnalysis = undefined;
         resolve(result);
       };
-      const timer = setTimeout(() => finish(), 6000);
-      this.cancelAnalysis = () => finish();
+      const cancel = () => finish();
+      const timer = globalThis.setTimeout(() => finish(), 6000);
+      this.cancelAnalysis = cancel;
       try {
         worker = new Worker(new URL("./musicMap.worker.ts", import.meta.url), { type: "module" });
         worker.onmessage = event => finish(event.data);
@@ -46,7 +59,7 @@ export class DanceAudio {
       } catch { finish(); }
     });
   }
-  private timer: number | null = null;
+  private timer: ReturnType<typeof setInterval> | null = null;
   private nextBeatAt = 0;
   private beatCount = 0;
   private _bpm = TRACKS.neon.bpm;
@@ -108,13 +121,7 @@ export class DanceAudio {
     this.music.gain.setTargetAtTime(level, this.ctx.currentTime, 0.08);
   }
 
-  async start(trackId?: TrackId) {
-    this.cancelAnalysis?.();
-    const myGen = ++this.gen;
-    if (trackId) {
-      this._track = trackId;
-      this._bpm = TRACKS[trackId].bpm;
-    }
+  private ensureContext(): AudioContext {
     if (!this.ctx) {
       this.ctx = new AudioContext();
       this.master = this.ctx.createGain();
@@ -123,37 +130,103 @@ export class DanceAudio {
       this.music.gain.value = 0;
       this.master.connect(this.music).connect(this.ctx.destination);
     }
-    await this.ctx.resume();
-    // stop() が await 中に呼ばれたら、この start は諦める
-    if (myGen !== this.gen) return;
+    return this.ctx;
+  }
 
-    try {
-      if (!this.buffer || this.bufferTrack !== this._track) {
-        const response = await fetch(TRACKS[this._track].file);
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        this.buffer = await this.ctx.decodeAudioData(await response.arrayBuffer());
-        this.bufferTrack = this._track;
-      }
-    } catch (error) {
-      console.error("AUDIO load failed", error);
-      return;
+  private isStale(myGen: number, ctx: AudioContext) {
+    return this.disposed || myGen !== this.gen || this.ctx !== ctx;
+  }
+
+  private abortFetch() {
+    const controller = this.fetchController;
+    this.fetchController = null;
+    controller?.abort();
+  }
+
+  private clearBeatTimers() {
+    for (const id of this.beatTimers) globalThis.clearTimeout(id);
+    this.beatTimers.clear();
+  }
+
+  private clearFadingSource() {
+    if (this.stopTimer !== null) {
+      globalThis.clearTimeout(this.stopTimer);
+      this.stopTimer = null;
     }
-    if (myGen !== this.gen) return;
+    const fading = this.fadingSource;
+    this.fadingSource = null;
+    if (!fading) return;
+    try {
+      fading.stop();
+    } catch {
+      /* already stopped */
+    }
+    try {
+      fading.disconnect();
+    } catch {
+      /* already disconnected */
+    }
+  }
 
-    const analysis = scores[this._track]?.length ? undefined : await this.analyse(this.buffer, this._track);
-    if (myGen !== this.gen) return;
+  async start(trackId?: TrackId) {
+    if (this.disposed) return;
+    this.abortFetch();
+    this.cancelAnalysis?.();
+    const myGen = ++this.gen;
+    const targetTrack = trackId ?? this._track;
+    const ctx = this.ensureContext();
+    try {
+      await ctx.resume();
+    } catch (error) {
+      if (this.isStale(myGen, ctx)) return;
+      throw error;
+    }
+    // stop() が await 中に呼ばれたら、この start は諦める
+    if (this.isStale(myGen, ctx)) return;
+
+    let buffer = this.bufferTrack === targetTrack ? this.buffer : null;
+    if (!buffer) {
+      const controller = new AbortController();
+      this.fetchController = controller;
+      try {
+        const response = await fetch(TRACKS[targetTrack].file, { signal: controller.signal });
+        if (this.isStale(myGen, ctx)) return;
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const data = await response.arrayBuffer();
+        if (this.isStale(myGen, ctx)) return;
+        const decoded = await ctx.decodeAudioData(data);
+        if (this.isStale(myGen, ctx)) return;
+        buffer = decoded;
+        this.buffer = decoded;
+        this.bufferTrack = targetTrack;
+      } catch (error) {
+        if (this.isStale(myGen, ctx)) return;
+        console.error("AUDIO load failed", error);
+        return;
+      } finally {
+        if (this.fetchController === controller) this.fetchController = null;
+      }
+    }
+    if (this.isStale(myGen, ctx)) return;
+
+    const analysis = scores[targetTrack]?.length ? undefined : await this.analyse(buffer, targetTrack);
+    if (this.isStale(myGen, ctx)) return;
+    this._track = targetTrack;
+    if (trackId) this._bpm = TRACKS[targetTrack].bpm;
     this.analysis = analysis;
     this.stopSource();
-    const startAt = this.ctx.currentTime + 0.08;
-    const source = this.ctx.createBufferSource();
-    source.buffer = this.buffer;
+    const startAt = ctx.currentTime + 0.08;
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
     this.customDuration = 0;
+    this.startAt = 0;
+    this.externalBeat = -1;
     source.loop = true;
     source.loopStart = 0;
     // ループ末尾の MP3 パディングを拍境界で切って、周回ごとのズレを防ぐ
-    const track = TRACKS[this._track];
+    const track = TRACKS[targetTrack];
     const naturalBeat = 60 / track.bpm;
-    const loopEnd = Math.min(this.buffer.duration, Math.round(this.buffer.duration / naturalBeat) * naturalBeat);
+    const loopEnd = Math.min(buffer.duration, Math.round(buffer.duration / naturalBeat) * naturalBeat);
     source.loopEnd = Math.max(naturalBeat * 4, loopEnd);
     const rate = this._bpm / track.bpm;
     source.playbackRate.value = rate;
@@ -162,40 +235,53 @@ export class DanceAudio {
     this.source = source;
 
     this._playing = true;
-    this.music?.gain.cancelScheduledValues(this.ctx.currentTime);
-    this.music?.gain.setTargetAtTime(this._ducked ? 0.28 : 1, this.ctx.currentTime, 0.06);
+    this.music?.gain.cancelScheduledValues(ctx.currentTime);
+    this.music?.gain.setTargetAtTime(this._ducked ? 0.28 : 1, ctx.currentTime, 0.06);
     // 曲頭の無音を飛ばし、最初のダウンビートから拍グリッドを数える。
     this.anchor = startAt + track.firstBeat / rate;
     this.anchorBpm = this._bpm;
     this.nextBeatAt = this.anchor;
     this.beatCount = 0;
-    if (this.timer === null) this.timer = window.setInterval(() => this.tick(), 25);
+    if (this.timer === null) this.timer = globalThis.setInterval(() => this.tick(), 25);
   }
 
   /** 曲を止める。fadeBars は 4/4 の小節数。 */
   stop(fadeBars = 1) {
-    if (!this.ctx || !this.music) return;
-    const bars = Number.isFinite(fadeBars) ? Math.max(0.25, Math.min(4, fadeBars)) : 1;
     this.gen++;
+    this.abortFetch();
     this.cancelAnalysis?.();
     this._playing = false;
+    this.clearBeatTimers();
+    if (this.timer !== null) globalThis.clearInterval(this.timer);
+    this.timer = null;
+    if (!this.ctx || !this.music) {
+      this.stopSource();
+      return;
+    }
+    const bars = Number.isFinite(fadeBars) ? Math.max(0.25, Math.min(4, fadeBars)) : 1;
     const now = this.ctx.currentTime;
     const fade = Math.max(0.12, (60 / this.bpm) * 4 * bars);
     this.music.gain.cancelScheduledValues(now);
     this.music.gain.setValueAtTime(this.music.gain.value, now);
     this.music.gain.linearRampToValueAtTime(0, now + fade);
-    if (this.timer !== null) window.clearInterval(this.timer);
-    this.timer = null;
     const source = this.source;
+    this.source = null;
     if (source) {
+      this.clearFadingSource();
+      this.fadingSource = source;
       try {
         source.stop(now + fade);
       } catch {
         /* already stopped */
       }
-      window.setTimeout(() => {
-        source.disconnect();
-        if (this.source === source) this.source = null;
+      this.stopTimer = globalThis.setTimeout(() => {
+        this.stopTimer = null;
+        if (this.fadingSource === source) this.fadingSource = null;
+        try {
+          source.disconnect();
+        } catch {
+          /* already disconnected */
+        }
       }, (fade + 0.1) * 1000);
     }
   }
@@ -206,33 +292,46 @@ export class DanceAudio {
 
   /** 外部取得した MP3（/audio/learned/*.mp3 等）をそのまま再生する。 */
   async playUrl(url: string, loop = true, cancelled = () => false) {
+    if (this.disposed || cancelled()) return;
+    this.abortFetch();
     this.cancelAnalysis?.();
     const myGen = ++this.gen;
-    if (!this.ctx) {
-      this.ctx = new AudioContext();
-      this.master = this.ctx.createGain();
-      this.master.gain.value = this._muted ? 0 : 0.45;
-      this.music = this.ctx.createGain();
-      this.music.gain.value = 0;
-      this.master.connect(this.music).connect(this.ctx.destination);
+    const ctx = this.ensureContext();
+    const stale = () => this.isStale(myGen, ctx) || cancelled();
+    try {
+      await ctx.resume();
+    } catch (error) {
+      if (stale()) return;
+      throw error;
     }
-    await this.ctx.resume();
-    if (myGen !== this.gen) return;
+    if (stale()) return;
 
-    const response = await fetch(url);
-    if (!response.ok) throw new Error(`AUDIO HTTP ${response.status}`);
-    const buf = await this.ctx.decodeAudioData(await response.arrayBuffer());
-    if (myGen !== this.gen) return;
+    let buf: AudioBuffer;
+    const controller = new AbortController();
+    this.fetchController = controller;
+    try {
+      const response = await fetch(url, { signal: controller.signal });
+      if (stale()) return;
+      if (!response.ok) throw new Error(`AUDIO HTTP ${response.status}`);
+      const data = await response.arrayBuffer();
+      if (stale()) return;
+      buf = await ctx.decodeAudioData(data);
+      if (stale()) return;
+    } catch (error) {
+      if (stale()) return;
+      throw error;
+    } finally {
+      if (this.fetchController === controller) this.fetchController = null;
+    }
 
-    if (cancelled()) return;
     const analysis = await this.analyse(buf);
-    if (myGen !== this.gen || cancelled()) return;
+    if (stale()) return;
     this.analysis = analysis;
     this.stopSource();
-    const startAt = this.ctx.currentTime + 0.05;
+    const startAt = ctx.currentTime + 0.05;
     this.startAt = startAt;
     this.externalBeat = -1;
-    const source = this.ctx.createBufferSource();
+    const source = ctx.createBufferSource();
     source.buffer = buf;
     source.loop = loop;
     this.customDuration = buf.duration;
@@ -240,13 +339,13 @@ export class DanceAudio {
     source.start(startAt);
     this.source = source;
     this._playing = true;
-    this.music?.gain.cancelScheduledValues(this.ctx.currentTime);
-    this.music?.gain.setTargetAtTime(this._ducked ? 0.28 : 1, this.ctx.currentTime, 0.06);
+    this.music?.gain.cancelScheduledValues(ctx.currentTime);
+    this.music?.gain.setTargetAtTime(this._ducked ? 0.28 : 1, ctx.currentTime, 0.06);
     this.anchor = startAt;
     this.anchorBpm = this._bpm;
     this.nextBeatAt = startAt;
     this.beatCount = 0;
-    if (this.timer === null) this.timer = window.setInterval(() => this.tick(), 25);
+    if (this.timer === null) this.timer = globalThis.setInterval(() => this.tick(), 25);
   }
 
   /** 現在再生中のカスタム曲（playUrl）の経過秒数（ループ時は折り返し）。 */
@@ -278,16 +377,50 @@ export class DanceAudio {
   }
 
   dispose() {
+    this.disposed = true;
     this.gen++;
+    this.abortFetch();
     this.cancelAnalysis?.();
-    if (this.timer !== null) window.clearInterval(this.timer);
+    this._playing = false;
+    this.clearBeatTimers();
+    if (this.timer !== null) globalThis.clearInterval(this.timer);
     this.timer = null;
     this.stopSource();
-    this.ctx?.close();
+    this.buffer = null;
+    this.bufferTrack = null;
+    this.analysis = undefined;
+    this.customDuration = 0;
+    this.startAt = 0;
+    this.externalBeat = -1;
+    try {
+      this.music?.disconnect();
+    } catch {
+      /* already disconnected */
+    }
+    try {
+      this.master?.disconnect();
+    } catch {
+      /* already disconnected */
+    }
+    this.music = null;
+    this.master = null;
+    const ctx = this.ctx;
     this.ctx = null;
+    if (ctx) {
+      try {
+        const closing = ctx.close();
+        if (closing && typeof closing.catch === "function") {
+          closing.catch(() => {});
+        }
+      } catch {
+        /* already closed */
+      }
+    }
   }
 
   private stopSource() {
+    this.clearBeatTimers();
+    this.clearFadingSource();
     const source = this.source;
     this.source = null;
     if (!source) return;
@@ -296,7 +429,11 @@ export class DanceAudio {
     } catch {
       /* already stopped */
     }
-    source.disconnect();
+    try {
+      source.disconnect();
+    } catch {
+      /* already disconnected */
+    }
   }
 
   private tick() {
@@ -316,11 +453,15 @@ export class DanceAudio {
     while (this.nextBeatAt < now + 0.05) {
       const isBar = this.beatCount % 4 === 0;
       const delay = Math.max(0, (this.nextBeatAt - now) * 1000);
-      window.setTimeout(() => {
+      let fired = false;
+      const id = globalThis.setTimeout(() => {
+        fired = true;
+        this.beatTimers.delete(id);
         if (!this._playing || generation !== this.gen) return;
         this.onBeat?.();
         if (isBar) this.onBar?.();
       }, delay);
+      if (!fired) this.beatTimers.add(id);
       this.nextBeatAt += 60 / this._bpm;
       this.beatCount++;
     }

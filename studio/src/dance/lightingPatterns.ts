@@ -1,4 +1,3 @@
-import * as THREE from "three";
 import type { Direction } from "./direction";
 
 export type Side = -1 | 1;
@@ -20,11 +19,28 @@ export type RigTarget = {
   releaseOpen: number;
 };
 
+export type LightingScratch = {
+  target: RigTarget;
+  blendLanes: SixLanePoints;
+};
+
 export const SIDES: readonly Side[] = [-1, 1];
 export const LANES: readonly Lane[] = [-1, 0, 1];
 
-const smoothstep = THREE.MathUtils.smoothstep;
-const clamp = THREE.MathUtils.clamp;
+function clamp(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value));
+}
+
+function lerp(x: number, y: number, t: number): number {
+  return (1 - t) * x + t * y;
+}
+
+function smoothstep(x: number, min: number, max: number): number {
+  if (x <= min) return 0;
+  if (x >= max) return 1;
+  x = (x - min) / (max - min);
+  return x * x * (3 - 2 * x);
+}
 
 // Keep every floor landing well inside the raised lacquer deck (|x| <= 6, z >= -2.7).
 const MAX_X = 4.6;
@@ -35,8 +51,9 @@ export function laneIndex(side: Side, lane: Lane): number {
   return (side < 0 ? 0 : 3) + (lane + 1);
 }
 
-function clampPoint(x: number, z: number): LanePoint {
-  return { x: clamp(x, -MAX_X, MAX_X), z: clamp(z, MIN_Z, MAX_Z) };
+function setClampedPoint(out: LanePoint, x: number, z: number): void {
+  out.x = clamp(x, -MAX_X, MAX_X);
+  out.z = clamp(z, MIN_Z, MAX_Z);
 }
 
 export function defaultLanePoints(): SixLanePoints {
@@ -47,6 +64,20 @@ export function defaultLanePoints(): SixLanePoints {
     }
   }
   return out;
+}
+
+export function createLightingScratch(): LightingScratch {
+  return {
+    target: {
+      pattern: "fan",
+      lanes: defaultLanePoints(),
+      strength: 0,
+      dim: 0,
+      silhouette: 0,
+      releaseOpen: 0,
+    },
+    blendLanes: defaultLanePoints(),
+  };
 }
 
 function wideCrossBlend(drop: boolean, cue: Direction): number {
@@ -71,16 +102,16 @@ export function selectLightingPattern(drop: boolean, cue: Direction): LightingPa
   return "fan";
 }
 
-export function samplePatternLanes(
+function writePatternLanes(
   pattern: LightingPattern,
   beat: number,
   hot: boolean,
   releaseOpen: number,
+  out: SixLanePoints,
 ): SixLanePoints {
   const phase = Math.cos(beat * Math.PI / 4);
   const quad = Math.sin(beat * Math.PI / 4);
   const lift = .5 - .5 * Math.cos(beat * Math.PI / 2);
-  const out = new Array<LanePoint>(6) as SixLanePoints;
 
   if (pattern === "fan") {
     const baseX = 1.15 + .55 * phase + .68 * releaseOpen;
@@ -92,7 +123,7 @@ export function samplePatternLanes(
         const x = side * (baseX + lane * spread + lagX);
         const z = centerZ - lane * .54 - lane * lane * .18
           + .12 * Math.cos(beat * Math.PI / 4 + lane * .7);
-        out[laneIndex(side, lane)] = clampPoint(x, z);
+        setClampedPoint(out[laneIndex(side, lane)], x, z);
       }
     }
     return out;
@@ -107,7 +138,7 @@ export function samplePatternLanes(
         const curveX = .15 * Math.sin(beat * Math.PI / 4 + lane * .85);
         const x = side * (baseX + lane * spread + curveX);
         const z = centerZ - lane * .48 + lane * lane * .18 * (.5 - lift);
-        out[laneIndex(side, lane)] = clampPoint(x, z);
+        setClampedPoint(out[laneIndex(side, lane)], x, z);
       }
     }
     return out;
@@ -122,7 +153,7 @@ export function samplePatternLanes(
         const shimmer = .08 * Math.sin(beat * Math.PI / 2 + lane * 1.1);
         const x = side * (baseX + lane * spread + shimmer);
         const z = centerZ - lane * .62 - lane * lane * .24;
-        out[laneIndex(side, lane)] = clampPoint(x, z);
+        setClampedPoint(out[laneIndex(side, lane)], x, z);
       }
     }
     return out;
@@ -138,17 +169,28 @@ export function samplePatternLanes(
       const wavePhase = beat * Math.PI / 4 - slot * 1.65;
       const x = slot * baseSpan + sweepAmp * Math.sin(wavePhase);
       const z = -.25 + depthAmp * Math.cos(wavePhase) - lane * .46;
-      out[laneIndex(side, lane)] = clampPoint(x, z);
+      setClampedPoint(out[laneIndex(side, lane)], x, z);
     }
   }
   return out;
 }
 
-export function evaluateVeilLighting(
+export function samplePatternLanes(
+  pattern: LightingPattern,
+  beat: number,
+  hot: boolean,
+  releaseOpen: number,
+): SixLanePoints {
+  return writePatternLanes(pattern, beat, hot, releaseOpen, defaultLanePoints());
+}
+
+function evaluateVeilLightingCore(
   beat: number,
   drop: boolean,
   cue: Direction,
   release: number,
+  target: RigTarget,
+  blendLanes?: SixLanePoints,
 ): RigTarget {
   const safeBeat = Number.isFinite(beat) ? beat : 0;
   const progress = clamp(Number.isFinite(cue.progress) ? cue.progress : 0, 0, 1);
@@ -161,17 +203,18 @@ export function evaluateVeilLighting(
   const silhouette = anticipation ? smoothstep(progress, .68, .94) : 0;
 
   const pattern = selectLightingPattern(drop, cue);
-  let lanes: SixLanePoints;
+  const lanes = target.lanes;
   const crossMix = wideCrossBlend(drop, cue);
   if (crossMix > 0 && crossMix < 1) {
-    const a = samplePatternLanes("fan", safeBeat, hot, releaseOpen);
-    const b = samplePatternLanes("cross", safeBeat, hot, releaseOpen);
-    lanes = a.map((p, i) => ({
-      x: THREE.MathUtils.lerp(p.x, b[i].x, crossMix),
-      z: THREE.MathUtils.lerp(p.z, b[i].z, crossMix),
-    })) as SixLanePoints;
+    const crossLanes = blendLanes ?? defaultLanePoints();
+    writePatternLanes("fan", safeBeat, hot, releaseOpen, lanes);
+    writePatternLanes("cross", safeBeat, hot, releaseOpen, crossLanes);
+    for (let i = 0; i < 6; i++) {
+      lanes[i].x = lerp(lanes[i].x, crossLanes[i].x, crossMix);
+      lanes[i].z = lerp(lanes[i].z, crossLanes[i].z, crossMix);
+    }
   } else {
-    lanes = samplePatternLanes(pattern, safeBeat, hot, releaseOpen);
+    writePatternLanes(pattern, safeBeat, hot, releaseOpen, lanes);
   }
 
   const phase = Math.cos(safeBeat * Math.PI / 4);
@@ -199,5 +242,36 @@ export function evaluateVeilLighting(
       : close ? .55
         : hot ? .46 : 0;
 
-  return { pattern, lanes, strength, dim, silhouette, releaseOpen };
+  target.pattern = pattern;
+  target.strength = strength;
+  target.dim = dim;
+  target.silhouette = silhouette;
+  target.releaseOpen = releaseOpen;
+  return target;
+}
+
+export function evaluateVeilLightingInto(
+  beat: number,
+  drop: boolean,
+  cue: Direction,
+  release: number,
+  scratch: LightingScratch,
+): RigTarget {
+  return evaluateVeilLightingCore(beat, drop, cue, release, scratch.target, scratch.blendLanes);
+}
+
+export function evaluateVeilLighting(
+  beat: number,
+  drop: boolean,
+  cue: Direction,
+  release: number,
+): RigTarget {
+  return evaluateVeilLightingCore(beat, drop, cue, release, {
+    pattern: "fan",
+    lanes: defaultLanePoints(),
+    strength: 0,
+    dim: 0,
+    silhouette: 0,
+    releaseOpen: 0,
+  });
 }

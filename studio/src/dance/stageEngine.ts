@@ -1,4 +1,5 @@
 import { learnDance, type LearnedStream } from "./learnDance";
+import { createLearnedLifetime, getRootXZMeans } from "./learnedLifetime";
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { createMotionProbe } from "./motionMap";
@@ -119,7 +120,11 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
   let styleOverride: DanceStyle | null = null;
   let clipOverride: string | null = null;
   let learnedStream: LearnedStream | null = null;
-  let learnedToken = 0;
+  const learnedLifetime = createLearnedLifetime({
+    actions,
+    getMixer: () => mixer,
+    getCurrent: () => current,
+  });
   let sectionStartBar = -1;
   type PendingAction = { kind: "stop" | "play" | "dance"; run: () => void };
   let pendingAtBar: PendingAction | null = null;
@@ -404,8 +409,8 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
     },
     stopMusic: (fadeBars = 1) => {
       const stop = () => {
+        const prev = current;
         learnedStream = null;
-        learnedToken++;
         clipOverride = null;
         audio.stop(fadeBars);
         autoDance = false;
@@ -417,6 +422,7 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
           fadeTo("Idle", true);
           setMode("idle");
         }
+        learnedLifetime.clear(prev);
       };
       if (audio.playing) pendingAtBar = { kind: "stop", run: stop };
       else stop();
@@ -424,8 +430,8 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
     playTrack: (trackId) => {
       const play = (insideBar: boolean) => {
         if (insideBar) justRestarted = true;
+        const prev = current;
         learnedStream = null;
-        learnedToken++;
         autoDance = true;
         styleOverride = null;
         clipOverride = null;
@@ -436,6 +442,7 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
           fadeTo("Idle", true);
           setMode("idle");
         }
+        learnedLifetime.clear(prev);
         void audio.playTrack(trackId).then(() => syncSpeed());
       };
       if (audio.playing) pendingAtBar = { kind: "play", run: () => play(true) };
@@ -452,8 +459,8 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
     },
     talk: () => {
       if (pendingAtBar?.kind === "dance") pendingAtBar = null;
+      const prev = current;
       learnedStream = null;
-      learnedToken++;
       clipOverride = null;
       walkTarget = null;
       audio.setDucked(true);
@@ -462,6 +469,7 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
       desiredClip = "Idle";
       fadeTo("Idle");
       setMode("talk");
+      learnedLifetime.clear(prev);
     },
     dance: (input) => {
       const apply = () => {
@@ -513,16 +521,21 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
       stageY = 0;
     },
     learnDance: async (query) => {
-      const myToken = ++learnedToken;
+      const myToken = learnedLifetime.begin();
       pendingAtBar = null;
       try {
         if (!mixer || (!vrmRig && !mixamoToClip)) throw new Error("stage is not ready");
         await learnDance(query, myToken, {
           mixer, actions, vrmRig, mixamoToClip, setClipLabel, setLearnedSource, probe,
-          cancelled: () => disposed || learnedToken !== myToken,
+          lifetime: learnedLifetime,
+          cancelled: () => disposed || !learnedLifetime.isCurrent(myToken),
           start: async (stream, clipName0, audioUrl) => {
-            await audio.playUrl(audioUrl, true, () => disposed || learnedToken !== myToken);
-            if (disposed || learnedToken !== myToken || !audio.isExternal) return;
+            await audio.playUrl(audioUrl, true, () => disposed || !learnedLifetime.isCurrent(myToken));
+            if (disposed || !learnedLifetime.isCurrent(myToken) || !audio.isExternal) {
+              learnedLifetime.abort(myToken);
+              return false;
+            }
+            const prev = current;
             learnedStream = stream;
 
             walkTarget = null;
@@ -536,10 +549,13 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
             desiredClip = clipName0;
             fadeTo(clipName0);
             setMode("dance");
+            learnedLifetime.commit(myToken, prev);
+            return true;
           },
         });
       } catch (error) {
-        if (disposed || learnedToken !== myToken) return;
+        learnedLifetime.abort(myToken);
+        if (disposed || !learnedLifetime.isCurrent(myToken)) return;
         console.error("learn_dance failed", error);
         setClipLabel("LEARN FAILED");
       }
@@ -592,10 +608,17 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
   };
 
   const resolution = portrait ? createVeilResolution(renderer, composer) : undefined;
+  let lastWidth = 0, lastHeight = 0, lastDpr = 0;
   const resize = () => {
     const width = host.clientWidth || window.innerWidth;
     const height = host.clientHeight || window.innerHeight;
-    resolution?.resize(width, height, window.devicePixelRatio);
+    const dpr = window.devicePixelRatio;
+    if (width <= 0 || height <= 0) return;
+    if (width === lastWidth && height === lastHeight && dpr === lastDpr) return;
+    lastWidth = width;
+    lastHeight = height;
+    lastDpr = dpr;
+    resolution?.resize(width, height, dpr);
     renderer.setSize(width, height);
     composer.setSize(width, height);
     camera.aspect = width / height;
@@ -703,8 +726,7 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
         const a = t1 > t0 ? THREE.MathUtils.clamp((cTime - t0) / (t1 - t0), 0, 1) : 0;
         const j = Math.min(idx + 1, n - 1);
         // チャンク内の平均位置を差し引いてステージ中央に収めつつ、ステップ・体重移動のダイナミクスを 100% 再現
-        const meanX = activeRoot.x.reduce((s, v) => s + v, 0) / n;
-        const meanZ = activeRoot.z.reduce((s, v) => s + v, 0) / n;
+        const { meanX, meanZ } = getRootXZMeans(activeRoot);
         const rawX = activeRoot.x[idx] + (activeRoot.x[j] - activeRoot.x[idx]) * a - meanX;
         const height = activeRoot.y[idx] + (activeRoot.y[j] - activeRoot.y[idx]) * a;
         const rawY = height - learnedStream.baseHipsY;
@@ -830,8 +852,12 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
 
   return () => {
     disposed = true;
+    pendingAtBar = null;
+    learnedStream = null;
+    learnedLifetime.dispose();
     cancelAnimationFrame(raf);
     window.removeEventListener("resize", resize);
+    mixer?.removeEventListener("finished", onGeneratedFinished);
     hybridHead?.dispose();
     hybridHead = null;
     audio.dispose();

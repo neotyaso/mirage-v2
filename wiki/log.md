@@ -36,3 +36,4 @@
 - 2026-12-31 [Feature/Verify]: [学習曲](dev/auto-direction.md)の接地を補正し、[VEILとVOIDの床](dev/veil.md#学習曲の接地と水面)に着地の波紋を追加。4曲3,060姿勢とChromeの両ステージで確認。
 - 2026-12-31 [変更]: 希望に合わせてVEILとVOIDの水面・波紋を削除し、従来の床に戻した。[学習曲の接地補正](dev/veil.md#学習曲の接地)は維持。
 - 2027-01-01 [Feature/Verify]: [VEILの6灯と散乱](dev/veil.md)に[楽曲解析](dev/auto-direction.md)を接続。11曲で反復判定のメモリ削減を検証し、Chrome本番版の横・縦画面で調整。
+- 2027-01-01 [Feature/Verify]: [ステージの性能と軸足補正](dev/veil.md)・[曲切替と操作表示](dev/auto-direction.md)の7件を統合。Chromeと保存済み11曲で検証。水平補正は選択式。
