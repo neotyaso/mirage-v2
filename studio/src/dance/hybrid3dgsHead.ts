@@ -1,5 +1,13 @@
 import type { LoadSpark } from "./stageSplats";
 import { createPortraitLight, type VeilPortrait } from "./veilPortrait";
+import {
+  createPortraitExpressionSmoother,
+  createPortraitHairDynamics,
+  createReducedMotionMatcher,
+  isPortraitDynamicsEnabled,
+  type PortraitExpressionSmoother,
+  type PortraitHairDynamics,
+} from "./portraitDynamics";
 import * as THREE from "three";
 import type { PackedSplats, SplatMesh } from "@sparkjsdev/spark";
 
@@ -69,6 +77,8 @@ interface MorphRuntime {
   entryDrgb: Float32Array | null;
   entryDop: Float32Array | null;
   targets: Record<string, { offset: number; count: number }>;
+  targetNames: string[];
+  workWeights: Record<string, number>;
   // ベーススプラット属性（GC ゼロで高速更新するためのフラット配列）
   basePos: Float32Array;
   baseScale: Float32Array;
@@ -216,6 +226,12 @@ async function initMorphRuntime(packed: PackedSplats): Promise<MorphRuntime | nu
       baseColor[slot * 3 + 2] = sp.color.b;
     }
 
+    const targetNames = Object.keys(manifest.targets);
+    const workWeights: Record<string, number> = {};
+    for (let i = 0; i < targetNames.length; i++) {
+      workWeights[targetNames[i]] = 0;
+    }
+
     return {
       version,
       neckWeights,
@@ -230,6 +246,8 @@ async function initMorphRuntime(packed: PackedSplats): Promise<MorphRuntime | nu
       entryDrgb,
       entryDop,
       targets: manifest.targets,
+      targetNames,
+      workWeights,
       basePos,
       baseScale,
       baseQuat,
@@ -331,8 +349,17 @@ export function createHybrid3dgsHead(params: {
   const smoothTargetW: Record<string, number> = {};
   const blinkState = { nextAt: 2.6, startAt: -1, duration: 0.15 };
 
+  // Opt-in VEIL portrait dynamics (?portraitDynamics=1, default OFF).
+  const portraitDynamicsEnabled = Boolean(params.portrait) && isPortraitDynamicsEnabled();
+  const reducedMotionQuery = portraitDynamicsEnabled ? createReducedMotionMatcher() : null;
+  const hairDynamics: PortraitHairDynamics | null = portraitDynamicsEnabled
+    ? createPortraitHairDynamics()
+    : null;
+  let exprSmoother: PortraitExpressionSmoother | null = null;
+
   // 60fps 髪揺れスプリング物理状態（mixamorig:Head のワールド加速度＆Yaw回転からボブ毛先を自然に揺らす）
   let prevTimeSec = -1;
+  let lastExpressionTime = -1;
   let hasPrevHead = false;
   const prevHeadPos = new THREE.Vector3();
   const prevHeadVel = new THREE.Vector3();
@@ -358,6 +385,16 @@ export function createHybrid3dgsHead(params: {
     for (const m of oldHeadMeshes) {
       m.visible = !show3dgs;
     }
+    if (!show3dgs && hairDynamics) {
+      hairDynamics.reset();
+      exprSmoother?.reset();
+      prevTimeSec = -1;
+      lastExpressionTime = -1;
+      hairDisp.set(0, 0, 0);
+      tipWind.set(0, 0, 0);
+      spinLag = 0;
+      spinFlare = 0;
+    }
   };
 
   const syncTransform = () => {
@@ -378,6 +415,22 @@ export function createHybrid3dgsHead(params: {
 
   const updateHairPhysics = (t: number) => {
     if (!headBone || !headHost.visible) return;
+    if (hairDynamics) {
+      const rawDt = prevTimeSec < 0 ? 1 / 60 : t - prevTimeSec;
+      prevTimeSec = t;
+      const nextHair = hairDynamics.step(
+        headHost.position,
+        headHost.quaternion,
+        rawDt,
+        params.portrait?.wind,
+        reducedMotionQuery?.matches ?? false,
+      );
+      hairDisp.copy(nextHair.hairDisp);
+      tipWind.copy(nextHair.tipWind);
+      spinLag = nextHair.spinLag;
+      spinFlare = nextHair.spinFlare;
+      return;
+    }
     const dt = prevTimeSec < 0 ? 1 / 60 : Math.min(0.05, Math.max(0.004, t - prevTimeSec));
     prevTimeSec = t;
 
@@ -458,14 +511,14 @@ export function createHybrid3dgsHead(params: {
     spinFlare += (targetFlare - spinFlare) * Math.min(1, dt * 8.0);
   };
 
-  let lastExpressionTime = -1;
   let danceStart = -1;
   const applyExpressionsAndHair = (expr?: HybridExpressionInput) => {
     const packed = splatObj?.packedSplats;
     if (!packed || !morphRt || !headHost.visible) return;
 
     const t = performance.now() / 1000;
-    const dt = lastExpressionTime < 0 ? 1 / 60 : Math.min(0.1, t - lastExpressionTime);
+    const rawExprDt = lastExpressionTime < 0 ? 1 / 60 : t - lastExpressionTime;
+    const dt = Math.min(0.1, rawExprDt);
     lastExpressionTime = t;
     if (!expr?.dancing) danceStart = -1;
     else if (danceStart < 0) danceStart = t;
@@ -473,7 +526,11 @@ export function createHybrid3dgsHead(params: {
       updateHairPhysics(t);
     }
 
-    const weights: Record<string, number> = {};
+    const targetNames = morphRt.targetNames;
+    const weights = morphRt.workWeights;
+    for (let i = 0; i < targetNames.length; i++) {
+      weights[targetNames[i]] = 0;
+    }
 
     // 1. 自然な自動まばたき
     let blinkW = 0;
@@ -516,7 +573,10 @@ export function createHybrid3dgsHead(params: {
 
     // 3. 笑顔・驚きミラーリング + 自然な微微笑
     const targetSmile = Math.max(0.06 + 0.03 * Math.sin(t * 0.7), clamp01((expr?.smile ?? 0) * 0.85));
-    smoothedSmile += (targetSmile - smoothedSmile) * 0.18;
+    const smileBaseAlpha = exprSmoother
+      ? (rawExprDt > 0 ? 1 - Math.exp(-Math.min(0.1, rawExprDt) * 12) : 0)
+      : 0.18;
+    smoothedSmile += (targetSmile - smoothedSmile) * smileBaseAlpha;
     weights.smile = smoothedSmile;
     weights.mouthSmileLeft = smoothedSmile;
     weights.mouthSmileRight = smoothedSmile;
@@ -710,20 +770,26 @@ export function createHybrid3dgsHead(params: {
     }
 
     // 5. 全ターゲットへ滑らかな指数スムージングを適用（表情遷移のカクつきをゼロ化）
-    for (const name of Object.keys(morphRt.targets)) {
-      const target = weights[name] ?? 0;
-      const prev = smoothTargetW[name] ?? 0;
-      const isFast = name.startsWith("eyeBlink") || name === "jawOpen" || name === "mouthPucker";
-      const alpha = 1 - Math.exp(-dt * (isFast ? 27 : 8));
-      const next = prev + (target - prev) * alpha;
-      smoothTargetW[name] = Math.abs(next) < 0.002 ? 0 : next;
-      weights[name] = smoothTargetW[name];
+    if (exprSmoother) {
+      exprSmoother.stepRecord(weights, rawExprDt, reducedMotionQuery?.matches ?? false);
+    } else {
+      for (let i = 0; i < targetNames.length; i++) {
+        const name = targetNames[i];
+        const target = weights[name] ?? 0;
+        const prev = smoothTargetW[name] ?? 0;
+        const isFast = name.startsWith("eyeBlink") || name === "jawOpen" || name === "mouthPucker";
+        const alpha = 1 - Math.exp(-dt * (isFast ? 27 : 8));
+        const next = prev + (target - prev) * alpha;
+        smoothTargetW[name] = Math.abs(next) < 0.002 ? 0 : next;
+        weights[name] = smoothTargetW[name];
+      }
     }
 
     // 表情・髪揺れのどちらにも変化が無ければスキップ（省CPU）
     let changed = 1 - Math.abs(lastNeckDelta.dot(neckDelta)) > 1e-7 ||
       !lastPivotOffset.equals(pivotOffset);
-    for (const name of Object.keys(morphRt.targets)) {
+    for (let i = 0; i < targetNames.length; i++) {
+      const name = targetNames[i];
       const next = weights[name] ?? 0;
       const prev = morphRt.lastWeights[name] ?? 0;
       if (Math.abs(next - prev) > 0.004) {
@@ -778,7 +844,8 @@ export function createHybrid3dgsHead(params: {
     const splitLids = params.portrait && morphRt.targets.eyeBlinkLeft && morphRt.targets.eyeBlinkRight
       && Math.abs(leftLid - rightLid) > .001;
     // A. FLAME 表情モーフ差分を加算（位置＋色＋不透明度）
-    for (const name of Object.keys(targets)) {
+    for (let tIdx = 0; tIdx < targetNames.length; tIdx++) {
+      const name = targetNames[tIdx];
       const weight = weights[name] ?? 0;
       morphRt.lastWeights[name] = weight;
       const split = splitLids && (name === "eyeBlinkLeft" || name === "eyeBlinkRight");
@@ -883,6 +950,9 @@ export function createHybrid3dgsHead(params: {
             syncTransform();
             if (splat.packedSplats) {
               morphRt = await initMorphRuntime(splat.packedSplats);
+              if (morphRt && portraitDynamicsEnabled) {
+                exprSmoother = createPortraitExpressionSmoother(morphRt.targetNames);
+              }
             }
             if (disposed) return;
             console.info(
