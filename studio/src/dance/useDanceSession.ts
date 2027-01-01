@@ -7,6 +7,7 @@ import { useStageMemory } from "./useStageMemory";
 import { useStageVision } from "./useStageVision";
 import { DJ_SYSTEM_PROMPT, DJ_TOOLS } from "./mc";
 import { TRACKS, asTrackId, type MarkId, type ShowMode, type ShowAction, type ShowState } from "./show";
+import { mergePolledShowState, shouldPollShowState, SHOW_POLL_INTERVAL_MS } from "./stageRefresh";
 const BASE_BPM = TRACKS.neon.bpm;
 const STAGE_TOOLS = [...DJ_TOOLS, ...TOOL_DECLARATIONS];
 let lastWarmupMs = 0;
@@ -43,6 +44,7 @@ export function useDanceSession() {
   const [cinema, setCinema] = useState(false);
   const [started, setStarted] = useState(false);
   const [muted, setMuted] = useState(false);
+  const mutedRef = useRef(false);
   const [camFixed, setCamFixed] = useState(false);
   const camFixedRef = useRef(false);
   const [head3dgsOn, setHead3dgsOn] = useState(true);
@@ -120,7 +122,7 @@ export function useDanceSession() {
         setClipLabel(action.intent.toUpperCase());
         break;
       case "setClip":
-        api.setClip(action.clip, showRef.current.bpm);
+        api.setClip(action.clip, api.getState().bpm);
         if (action.clip !== "Dance") setClipLabel(action.clip.toUpperCase());
         break;
     }
@@ -251,27 +253,16 @@ export function useDanceSession() {
   }, [gemini.state, show.mode]);
 
   useEffect(() => {
-    if (!started) return;
-    const timer = window.setInterval(() => {
+    if (!shouldPollShowState(started, cinema)) return;
+    const syncShow = () => {
       const state = apiRef.current?.getState();
       if (!state) return;
-      setShow((prev) => {
-        const same =
-          prev.mode === state.mode &&
-          prev.trackId === state.trackId &&
-          prev.trackName === state.trackName && prev.autoShot === state.autoShot && prev.autoPart === state.autoPart &&
-          prev.playing === state.playing &&
-          prev.bar === state.bar &&
-          prev.beat === state.beat &&
-          prev.section === state.section &&
-          prev.bpm === state.bpm &&
-          prev.style === state.style &&
-          prev.energy === state.energy;
-        return same ? prev : { ...prev, ...state };
-      });
-    }, 350);
+      setShow((prev) => mergePolledShowState(prev, state));
+    };
+    syncShow();
+    const timer = window.setInterval(syncShow, SHOW_POLL_INTERVAL_MS);
     return () => window.clearInterval(timer);
-  }, [started]);
+  }, [started, cinema]);
 
   const talkConnected = gemini.state === "listening" || gemini.state === "speaking";
   const talkConnecting = gemini.state === "connecting";
@@ -333,22 +324,24 @@ export function useDanceSession() {
     void connectWithMemory().catch((e) => setMcError((e as Error).message));
   };
 
-  const toggleTalk = () => {
+  const { disconnect: disconnectGemini, setVoice: setGeminiVoice, setMuted: setGeminiMuted } = gemini;
+
+  const toggleTalk = useCallback(() => {
     setMcError(null);
     if (micOn || talkConnecting) {
-      gemini.disconnect();
+      disconnectGemini();
       void compileSessionMemory();
     } else {
       triggerSingleGpuWarmup();
       void connectWithMemory().catch((e) => setMcError((e as Error).message));
     }
-  };
+  }, [micOn, talkConnecting, disconnectGemini, compileSessionMemory, connectWithMemory]);
 
-  const handleVoiceSelect = async (voiceId: string, opts?: { audition?: boolean }) => {
+  const handleVoiceSelect = useCallback(async (voiceId: string, opts?: { audition?: boolean }) => {
     setMcError(null);
     setMcLine("");
     try {
-      await gemini.setVoice(voiceId, {
+      await setGeminiVoice(voiceId, {
         reconnect: true,
         auditionText: opts?.audition
           ? "（ツールは呼ばずに声だけで1〜2文で挨拶して）声を変えてみたよ。MIRAGEのステージへようこそ、この声の雰囲気どうかな？"
@@ -357,17 +350,18 @@ export function useDanceSession() {
     } catch (e) {
       setMcError((e as Error).message);
     }
-  };
+  }, [setGeminiVoice]);
 
-  const toggleMute = () => {
-    const value = !muted;
+  const toggleMute = useCallback(() => {
+    const value = !mutedRef.current;
+    mutedRef.current = value;
     setMuted(value);
     apiRef.current?.setMuted(value);
-    gemini.setMuted(value);
-  };
+    setGeminiMuted(value);
+  }, [setGeminiMuted]);
 
   // テキストで「何をしてほしいか」を指示する（曲で踊る / 単発の動きを作る）
-  const sendMotion = async (event: React.FormEvent<HTMLFormElement>) => {
+  const sendMotion = useCallback(async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const text = motionPrompt.trim();
     if (!text || generating) return;
@@ -382,26 +376,29 @@ export function useDanceSession() {
       await apiRef.current?.generateMotion(text, motionSeconds);
     }
     setGenerating(false);
-  };
+  }, [motionPrompt, generating, promptMode, motionSeconds, recordPlayedSong]);
 
-  const toggleHead = () => {
-    setHead3dgsOn(!head3dgsOn);
-    apiRef.current?.setHead3dgs(!head3dgsOn);
-  };
+  const toggleHead = useCallback(() => {
+    const next = !head3dgsOnRef.current;
+    head3dgsOnRef.current = next;
+    setHead3dgsOn(next);
+    apiRef.current?.setHead3dgs(next);
+  }, []);
 
-  const toggleMusic = () => {
-    if (show.playing) apiRef.current?.stopMusic(1);
+  const toggleMusic = useCallback(() => {
+    const playing = apiRef.current?.getState().playing ?? showRef.current.playing;
+    if (playing) apiRef.current?.stopMusic(1);
     else apiRef.current?.playTrack("neon");
-  };
+  }, []);
 
-  const generateWalk = async () => {
+  const generateWalk = useCallback(async () => {
     setGenerating(true);
     try {
       await apiRef.current?.generateMotion("walk");
     } finally {
       setGenerating(false);
     }
-  };
+  }, []);
 
   const mcText = cleanMc(mcLine);
   const mcCaption =
