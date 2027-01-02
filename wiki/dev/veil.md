@@ -4,6 +4,17 @@
 
 開発サーバーの [VEIL](http://localhost:3000/dance?bg=veil) で WATCH VEIL を選択する。マイクは不要。通常の `/dance` は VOID を維持。比較ページはローカルのブラウザで開く。
 
+## 2027-01-02 演出の比較
+
+[3機能を有効にしたVEIL](http://localhost:3000/dance?bg=veil&artistFollow=1&portraitDynamics=1&encore=1) で WATCH VEIL を選ぶ。通常の VEIL では3機能とも無効。個別に比較するときは対象のパラメータだけを bg=veil に追加する。
+
+- `artistFollow=1` で視線と衣装の追従を追加する。
+- `portraitDynamics=1` で3DGS頭部の眉・笑顔の変化と髪の揺れを滑らかにする。
+- `encore=1` で照明の開き方と色の遷移を変更する。
+
+`pnpm --dir studio test:veil` に上記3件、`pnpm --dir studio test:stage` に[拍解析](auto-direction.md)の信頼度とモーション取得の中断・再試行のテストを追加。計18本が通過。実際の映像の比較は別途必要。
+
+
 | URL | 表示内容 |
 |---|---|
 | `/dance?bg=veil` | 新版。正面15枚と左右各3枚の半透明メッシュを使う |

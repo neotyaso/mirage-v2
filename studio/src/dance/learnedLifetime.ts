@@ -38,6 +38,7 @@ export type LearnedLifetimeStats = {
 export type LearnedLifetime = {
   begin: () => number;
   isCurrent: (token: number) => boolean;
+  signal: (token: number) => AbortSignal;
   claim: (token: number, clipName: string) => THREE.AnimationAction | null;
   register: (token: number, clipName: string, clip: THREE.AnimationClip) => THREE.AnimationAction | null;
   commit: (token: number, fadingAction?: THREE.AnimationAction | null) => void;
@@ -67,6 +68,12 @@ function isActionActive(
   return action.isScheduled() && action.enabled && action.getEffectiveWeight() > 0;
 }
 
+function createAbortedSignal(): AbortSignal {
+  const controller = new AbortController();
+  controller.abort(new DOMException("Aborted", "AbortError"));
+  return controller.signal;
+}
+
 export function createLearnedLifetime(options: LearnedLifetimeOptions): LearnedLifetime {
   const { actions, getMixer, getCurrent } = options;
   const fadeReleaseMs = options.fadeReleaseMs ?? DEFAULT_FADE_RELEASE_MS;
@@ -75,11 +82,27 @@ export function createLearnedLifetime(options: LearnedLifetimeOptions): LearnedL
 
   const byAction = new Map<THREE.AnimationAction, TrackedRecord>();
   const tokenClips = new Map<number, Set<TrackedRecord>>();
+  const tokenControllers = new Map<number, AbortController>();
   let latestToken = 0;
   let activeToken: number | null = null;
   let disposed = false;
 
   const isCurrent = (token: number) => !disposed && token === latestToken;
+
+  const abortTokenController = (token: number) => {
+    const ctrl = tokenControllers.get(token);
+    if (!ctrl) return;
+    tokenControllers.delete(token);
+    if (!ctrl.signal.aborted) ctrl.abort(new DOMException("Aborted", "AbortError"));
+  };
+
+  const abortAllControllers = (exceptToken?: number) => {
+    for (const [t, ctrl] of [...tokenControllers.entries()]) {
+      if (t === exceptToken) continue;
+      tokenControllers.delete(t);
+      if (!ctrl.signal.aborted) ctrl.abort(new DOMException("Aborted", "AbortError"));
+    }
+  };
 
   const releaseNow = (record: TrackedRecord) => {
     if (record.timer !== null) {
@@ -173,7 +196,9 @@ export function createLearnedLifetime(options: LearnedLifetimeOptions): LearnedL
   return {
     begin: () => {
       const token = ++latestToken;
+      abortAllControllers();
       if (!disposed) {
+        tokenControllers.set(token, new AbortController());
         // 未コミットの先行トークンだけを解放し、再生中ストリーム（activeToken）は切替完了まで維持する
         for (const t of [...tokenClips.keys()]) {
           if (t !== activeToken && t !== token) retireToken(t, null);
@@ -183,6 +208,10 @@ export function createLearnedLifetime(options: LearnedLifetimeOptions): LearnedL
       return token;
     },
     isCurrent,
+    signal: (token) => {
+      if (disposed || token !== latestToken) return createAbortedSignal();
+      return tokenControllers.get(token)?.signal ?? createAbortedSignal();
+    },
     claim: (token, clipName) => {
       if (!isCurrent(token)) return null;
       const existing = actions.get(clipName);
@@ -201,18 +230,21 @@ export function createLearnedLifetime(options: LearnedLifetimeOptions): LearnedL
     },
     commit: (token, fadingAction = null) => {
       if (!isCurrent(token)) {
+        abortTokenController(token);
         if (activeToken === token) activeToken = null;
         retireToken(token, fadingAction);
         sweepStranded(fadingAction);
         return;
       }
       activeToken = token;
+      abortAllControllers(token);
       for (const t of [...tokenClips.keys()]) {
         if (t !== token) retireToken(t, fadingAction);
       }
       sweepStranded(fadingAction);
     },
     abort: (token) => {
+      abortTokenController(token);
       if (activeToken === token) activeToken = null;
       retireToken(token, null);
       sweepStranded(null);
@@ -220,6 +252,7 @@ export function createLearnedLifetime(options: LearnedLifetimeOptions): LearnedL
     clear: (fadingAction = null) => {
       latestToken++;
       activeToken = null;
+      abortAllControllers();
       for (const t of [...tokenClips.keys()]) {
         retireToken(t, fadingAction);
       }
@@ -230,6 +263,7 @@ export function createLearnedLifetime(options: LearnedLifetimeOptions): LearnedL
       disposed = true;
       latestToken++;
       activeToken = null;
+      abortAllControllers();
       tokenClips.clear();
       for (const record of [...byAction.values()]) {
         record.owners.clear();

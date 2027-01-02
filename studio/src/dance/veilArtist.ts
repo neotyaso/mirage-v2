@@ -1,5 +1,15 @@
 import * as THREE from "three";
+import {
+  createArtistFollowController,
+  createReducedMotionChecker,
+  isArtistFollowEnabled,
+} from "./artistFollow";
 import type { Direction } from "./direction";
+
+export type VeilArtistOptions = {
+  artistFollow?: boolean;
+  reducedMotion?: () => boolean;
+};
 
 // Damped displacement in metres. Reset on teleports and animation switches.
 function follow(bone: THREE.Object3D | undefined, out: THREE.Vector3) {
@@ -27,7 +37,11 @@ function follow(bone: THREE.Object3D | undefined, out: THREE.Vector3) {
   };
 }
 
-export function createVeilArtist(model: THREE.Object3D, fabric: THREE.Vector3[]) {
+export function createVeilArtist(
+  model: THREE.Object3D,
+  fabric: THREE.Vector3[],
+  options?: VeilArtistOptions,
+) {
   const bones = new Map<string, THREE.Bone>();
   model.traverse(b => {
     if (b instanceof THREE.Bone) bones.set(b.name.replace(/^mixamorig:?/, ""), b);
@@ -36,7 +50,16 @@ export function createVeilArtist(model: THREE.Object3D, fabric: THREE.Vector3[])
   if (!head || !neck) return;
   const offset = head.getWorldQuaternion(new THREE.Quaternion()).invert()
     .multiply(model.getWorldQuaternion(new THREE.Quaternion()));
-  const cloth = ["Hips", "LeftHand", "RightHand"].map((name, i) => follow(bones.get(name), fabric[i]));
+  const followOptIn = options?.artistFollow ?? isArtistFollowEnabled();
+  const isReducedMotion = options?.reducedMotion ?? createReducedMotionChecker();
+  const artistFollow = followOptIn ? createArtistFollowController() : null;
+  const hipsBone = bones.get("Hips");
+  const leftHandBone = bones.get("LeftHand");
+  const rightHandBone = bones.get("RightHand");
+  const hipsPos = new THREE.Vector3();
+  const leftHandPos = new THREE.Vector3();
+  const rightHandPos = new THREE.Vector3();
+  const cloth = artistFollow ? null : ["Hips", "LeftHand", "RightHand"].map((name, i) => follow(bones.get(name), fabric[i]));
   const chest = bones.get("Spine2");
   const fingers = [...bones].flatMap(([name, bone]) => {
     const m = name.match(/^(Left|Right)Hand(Index|Middle|Ring|Pinky)([123])$/);
@@ -68,7 +91,55 @@ export function createVeilArtist(model: THREE.Object3D, fabric: THREE.Vector3[])
       applied = false;
     },
     update(dt: number, camera: THREE.Camera, beat: number, wind: THREE.Vector3, cue?: Direction) {
-      for (const move of cloth) move(dt, wind, !!cue);
+      if (artistFollow) {
+        if (isReducedMotion()) {
+          artistFollow.reset(fabric);
+          yaw = pitch = tilt = shoulder = 0;
+          return;
+        }
+        artistFollow.updateFabric(
+          dt,
+          hipsBone ? hipsBone.getWorldPosition(hipsPos) : undefined,
+          leftHandBone ? leftHandBone.getWorldPosition(leftHandPos) : undefined,
+          rightHandBone ? rightHandBone.getWorldPosition(rightHandPos) : undefined,
+          wind,
+          !!cue,
+          fabric,
+        );
+        if (!cue) {
+          artistFollow.resetGaze();
+          yaw = pitch = tilt = shoulder = 0;
+          return;
+        }
+        for (const { b, q } of saved) q.copy(b.quaternion);
+        applied = true;
+        const u = cue.progress, smooth = THREE.MathUtils.smoothstep;
+        const envelope = smooth(u, .06, .43) * (1 - smooth(u, .81, 1));
+        const opening = cue.look ? envelope : 0;
+        if (!cue.naturalHands) for (const { bone, rank, phase, joint } of fingers) {
+          const wave = Math.sin(beat * Math.PI / 2 - phase - joint * .14);
+          bone.rotateX((.018 + rank * .009 + wave * .036 - opening * .045) / Math.sqrt(joint));
+          if (joint === 1) {
+            const sign = bone.name.includes("Left") ? 1 : -1;
+            bone.rotateZ(sign * (1.35 - rank) * (.011 + opening * .024));
+          }
+        }
+        head.getWorldQuaternion(face).multiply(offset);
+        local.subVectors(camera.position, head.getWorldPosition(pos)).normalize()
+          .applyQuaternion(rotation.copy(face).invert());
+        const followPose = artistFollow.updateGaze(dt, beat, local, camera.position, pos, cue);
+        yaw = followPose.yaw;
+        pitch = followPose.pitch;
+        tilt = followPose.tilt;
+        shoulder = followPose.shoulder;
+        if (chest) roll(chest, shoulder);
+        turn(neck, .36);
+        turn(head, .64);
+        roll(head, tilt);
+        return followPose.gaze;
+      }
+
+      for (const move of cloth!) move(dt, wind, !!cue);
       if (!cue) {
         yaw = pitch = tilt = shoulder = 0;
         return;

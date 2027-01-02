@@ -10,6 +10,13 @@ import {
   type LightingPattern,
   type Side,
 } from "./lightingPatterns";
+import {
+  createEncoreScratch,
+  evaluateEncoreLightingInto,
+  isEncoreLightingEnabled,
+  readReducedMotionQuery,
+  resetEncoreState,
+} from "./encoreLighting";
 
 const smoothstep = THREE.MathUtils.smoothstep;
 const clamp = THREE.MathUtils.clamp;
@@ -18,9 +25,13 @@ const gels = {
   gold: new THREE.Color(0xffc877), rouge: new THREE.Color(0xff5746), dusk: new THREE.Color(0x928cff),
 };
 
+export type VeilConcertOptions = {
+  encore?: boolean;
+};
+
 // The first pair follows the real spotlights. Two narrow pairs share the
 // haze and lacquer shaders without adding more lights to every GLB material.
-export function createVeilConcert() {
+export function createVeilConcert(options?: VeilConcertOptions) {
   const wash = new THREE.Vector4(0, 0, 0, 0); // horizontal aim, fan width, brightness, backdrop dimmer
   const tint = new THREE.Color(0xffc877);
   const landingZ = { value: -1.18 };
@@ -38,6 +49,10 @@ export function createVeilConcert() {
   const rest = defaultLanePoints();
   const lanes = defaultLanePoints();
   const lightingScratch = createLightingScratch();
+  const encoreOptIn = options?.encore ?? isEncoreLightingEnabled();
+  const encoreScratch = encoreOptIn ? createEncoreScratch() : null;
+  const encoreColor = encoreOptIn ? new THREE.Color(0xffc877) : null;
+  const reducedMotionQuery = encoreOptIn && options?.encore === undefined ? readReducedMotionQuery() : null;
   let pattern: LightingPattern = "fan";
   let silhouette = 0;
   let release = 0;
@@ -76,6 +91,13 @@ export function createVeilConcert() {
           lanes[i].x = rest[i].x;
           lanes[i].z = rest[i].z;
         }
+        if (encoreScratch) {
+          resetEncoreState(encoreScratch.state);
+          for (let i = 0; i < 6; i++) {
+            encoreScratch.smoothTargetLanes[i].x = rest[i].x;
+            encoreScratch.smoothTargetLanes[i].z = rest[i].z;
+          }
+        }
         pattern = "fan";
         silhouette = 0;
         release = 0;
@@ -101,6 +123,45 @@ export function createVeilConcert() {
       }
       const releaseTarget = hot ? armed : 0;
       release += (releaseTarget - release) * kEnv;
+
+      const encoreActive = encoreScratch !== null && !(reducedMotionQuery?.matches);
+      if (encoreActive && encoreColor) {
+        const res = evaluateEncoreLightingInto(beat, drop, cue, release, encoreScratch);
+        const kTarget = 1 - Math.exp(-safeDt * 10);
+        const kLane = 1 - Math.exp(-safeDt * 8);
+        const kColor = 1 - Math.exp(-safeDt * 3.6);
+        const smoothTarget = encoreScratch.smoothTargetLanes;
+        for (let i = 0; i < 6; i++) {
+          smoothTarget[i].x += (res.target.lanes[i].x - smoothTarget[i].x) * kTarget;
+          smoothTarget[i].z += (res.target.lanes[i].z - smoothTarget[i].z) * kTarget;
+          lanes[i].x += (smoothTarget[i].x - lanes[i].x) * kLane;
+          lanes[i].z += (smoothTarget[i].z - lanes[i].z) * kLane;
+        }
+
+        const lIn = lanes[laneIndex(-1, -1)], lMid = lanes[laneIndex(-1, 0)], lOut = lanes[laneIndex(-1, 1)];
+        const rIn = lanes[laneIndex(1, -1)], rMid = lanes[laneIndex(1, 0)], rOut = lanes[laneIndex(1, 1)];
+        wash.x = .5 * (rMid.x - lMid.x);
+        wash.y = .25 * ((rOut.x - rIn.x) - (lOut.x - lIn.x));
+        landingZ.value = .5 * (lMid.z + rMid.z);
+        packDelta(laneInner, -1, lIn, rIn);
+        packDelta(laneCenter, 0, lMid, rMid);
+        packDelta(laneOuter, 1, lOut, rOut);
+
+        wash.z += (res.target.strength - wash.z) * k;
+        wash.w += (res.target.dim - wash.w) * k;
+        encoreColor.setRGB(res.color.r, res.color.g, res.color.b);
+        tint.lerp(encoreColor, kColor);
+        pattern = res.target.pattern;
+        return;
+      }
+
+      if (encoreScratch) {
+        resetEncoreState(encoreScratch.state);
+        for (let i = 0; i < 6; i++) {
+          encoreScratch.smoothTargetLanes[i].x = lanes[i].x;
+          encoreScratch.smoothTargetLanes[i].z = lanes[i].z;
+        }
+      }
 
       const target = evaluateVeilLightingInto(beat, drop, cue, release, lightingScratch);
       for (let i = 0; i < 6; i++) {

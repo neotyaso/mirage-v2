@@ -37,3 +37,5 @@
 - 2026-12-31 [変更]: 希望に合わせてVEILとVOIDの水面・波紋を削除し、従来の床に戻した。[学習曲の接地補正](dev/veil.md#学習曲の接地)は維持。
 - 2027-01-01 [Feature/Verify]: [VEILの6灯と散乱](dev/veil.md)に[楽曲解析](dev/auto-direction.md)を接続。11曲で反復判定のメモリ削減を検証し、Chrome本番版の横・縦画面で調整。
 - 2027-01-01 [Feature/Verify]: [ステージの性能と軸足補正](dev/veil.md)・[曲切替と操作表示](dev/auto-direction.md)の7件を統合。Chromeと保存済み11曲で検証。水平補正は選択式。
+
+- 2027-01-02 [Integration]: agyの5件を統合。[VEIL](dev/veil.md)の視線・衣装、表情・髪、照明は選択式を維持。拍解析・モーション取得も含め一括テスト18本が通過。
