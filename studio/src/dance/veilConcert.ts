@@ -1,3 +1,4 @@
+import { createLiveRig, liveUniforms } from "./liveRig";
 import * as THREE from "three";
 import type { Direction } from "./direction";
 import {
@@ -38,7 +39,9 @@ export function createVeilConcert(options?: VeilConcertOptions) {
   const laneInner = new THREE.Vector4(0, 0, 0, 0); // (leftDx, leftDz, rightDx, rightDz) for lane -1
   const laneCenter = new THREE.Vector4(0, 0, 0, 0); // (leftDx, leftDz, rightDx, rightDz) for lane 0
   const laneOuter = new THREE.Vector4(0, 0, 0, 0); // (leftDx, leftDz, rightDx, rightDz) for lane +1
+  const live = createLiveRig();
   const uniforms = {
+    ...live.uniforms,
     landingZ,
     wash: { value: wash },
     gel: { value: tint },
@@ -69,7 +72,7 @@ export function createVeilConcert(options?: VeilConcertOptions) {
   }
 
   return {
-    uniforms, wash, tint,
+    uniforms, wash, tint, live,
     get pattern(): LightingPattern { return pattern; },
     get silhouette(): number { return silhouette; },
     get release(): number { return release; },
@@ -80,6 +83,7 @@ export function createVeilConcert(options?: VeilConcertOptions) {
       return out.set(side * (wash.x + lane * wash.y) + dx, .14, landingZ.value - lane * .52 + dz);
     },
     update(dt: number, beat: number, drop: boolean, cue?: Direction) {
+      live.update(dt, beat, cue?.live);
       if (!cue) {
         landingZ.value = -1.18;
         wash.set(0, 0, 0, 0);
@@ -187,6 +191,7 @@ export function createVeilConcert(options?: VeilConcertOptions) {
 }
 
 export const concertGLSL = `
+  ${liveUniforms}
   uniform float landingZ;
   uniform vec4 wash;
   uniform vec3 gel;

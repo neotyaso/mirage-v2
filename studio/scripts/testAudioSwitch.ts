@@ -121,6 +121,7 @@ class FakeAudioBufferSourceNode {
   loopStart = 0;
   loopEnd = 0;
   playbackRate = new FakeAudioParam(1);
+  onended: (() => void) | null = null;
   connectedTo: unknown[] = [];
   startCalls: number[] = [];
   stopCalls: Array<number | undefined> = [];
@@ -141,6 +142,9 @@ class FakeAudioBufferSourceNode {
   }
   disconnect() {
     this.disconnectCalls++;
+  }
+  emitEnded() {
+    this.onended?.();
   }
   get active() {
     return this.startCalls.length > 0 && this.stopCalls.length === 0 && this.disconnectCalls === 0;
@@ -936,6 +940,111 @@ async function testWorkerProtocolTimeoutErrorAndMixPreservation() {
   });
 }
 
+// 10. Playback end (onEnd / source.onended), default non-loop vs explicit loop, and stale ended guards
+async function testPlaybackEndLoopingAndStaleEnded() {
+  await withHarness(async h => {
+    const audio = new DanceAudio();
+    let endCount = 0;
+    audio.onEnd = () => endCount++;
+
+    // Standard start() must not loop; onended marks playing=false and invokes onEnd once
+    await audio.start("neon");
+    const ctx = FakeAudioContext.instances[0];
+    const s1 = ctx.sources[0];
+    assert.equal(s1.loop, false, "Standard start() must not loop");
+    assert.equal(audio.playing, true);
+    const s1OnEnded = s1.onended;
+    assert.equal(typeof s1OnEnded, "function", "Standard start() must attach source.onended");
+
+    s1.emitEnded();
+    assert.equal(audio.playing, false);
+    assert.equal(audio.getPhase().playing, false);
+    assert.equal(endCount, 1);
+
+    // Duplicate ended on same source must not invoke onEnd again
+    s1.emitEnded();
+    s1OnEnded?.();
+    assert.equal(endCount, 1);
+
+    // Default playUrl(url) must not loop; onended marks playing=false and invokes onEnd once
+    endCount = 0;
+    ctx.decodeHook = () => Promise.resolve(makeAudioBuffer("ext-once", 90));
+    const pExt = audio.playUrl("/audio/learned/once.mp3");
+    await flushMicrotasks();
+    FakeWorker.instances[0].emitMessage(makeMusicMap(126, 90));
+    await pExt;
+
+    const s2 = ctx.sources[1];
+    assert.equal(s2.loop, false, "Default playUrl() must not loop");
+    assert.equal(audio.playing, true);
+    const s2OnEnded = s2.onended;
+    assert.equal(typeof s2OnEnded, "function", "Default playUrl() must attach source.onended");
+
+    s2.emitEnded();
+    assert.equal(audio.playing, false);
+    assert.equal(endCount, 1);
+    s2.emitEnded();
+    s2OnEnded?.();
+    assert.equal(endCount, 1);
+
+    // Explicit playUrl(url, true) still loops
+    endCount = 0;
+    const pLoop = audio.playUrl("/audio/learned/loop.mp3", true);
+    await flushMicrotasks();
+    FakeWorker.instances[1].emitMessage(makeMusicMap(128, 90));
+    await pLoop;
+
+    const sLoop = ctx.sources[2];
+    assert.equal(sLoop.loop, true, "Explicit playUrl(url, true) must loop");
+    assert.equal(audio.playing, true);
+
+    // Stale ended after switch must not end next song
+    endCount = 0;
+    ctx.decodeHook = () => Promise.resolve(makeAudioBuffer("neon-switch", 120));
+    await audio.start("neon");
+    const sSwitchOld = ctx.sources[3];
+    const staleSwitchOnEnded = sSwitchOld.onended;
+    await audio.playTrack("neon");
+    const sSwitchNew = ctx.sources[4];
+    assert.equal(audio.playing, true);
+    assert.equal(sSwitchNew.active, true);
+
+    sSwitchOld.emitEnded();
+    staleSwitchOnEnded?.();
+    assert.equal(audio.playing, true, "Stale ended after switch must not end next song");
+    assert.equal(sSwitchNew.active, true);
+    assert.equal(endCount, 0, "Stale ended after switch must not invoke onEnd");
+
+    // Stale ended after stop() must not invoke onEnd or end a subsequent song
+    const staleStopOld = sSwitchNew;
+    const staleStopOnEnded = staleStopOld.onended;
+    audio.stop(1);
+    assert.equal(audio.playing, false);
+
+    staleStopOld.emitEnded();
+    staleStopOnEnded?.();
+    assert.equal(endCount, 0, "Stale ended after stop() must not invoke onEnd");
+
+    await audio.start("neon");
+    const sAfterStop = ctx.sources[5];
+    assert.equal(audio.playing, true);
+    staleStopOld.emitEnded();
+    staleStopOnEnded?.();
+    assert.equal(audio.playing, true, "Stale ended from stopped song must not end next song");
+    assert.equal(sAfterStop.active, true);
+    assert.equal(endCount, 0);
+
+    // Legitimate end of the new song still invokes onEnd once
+    sAfterStop.emitEnded();
+    assert.equal(audio.playing, false);
+    assert.equal(endCount, 1);
+
+    audio.dispose();
+    assert.equal(h.clock.timeouts.size, 0);
+    assert.equal(h.clock.intervals.size, 0);
+  });
+}
+
 async function main() {
   await testRapidPlayStopDuringFetchAndDecode();
   await testRapidStopDuringFadeAndBeatTimerCleanup();
@@ -946,7 +1055,8 @@ async function main() {
   await testExternalToExternalAndCancelledPredicate();
   await testDisposeCleanupAndPostDisposeNoop();
   await testWorkerProtocolTimeoutErrorAndMixPreservation();
-  console.log("AudioSwitch: 9 transition, stale-async, worker-cancel, and dispose scenarios passed");
+  await testPlaybackEndLoopingAndStaleEnded();
+  console.log("AudioSwitch: 10 transition, stale-async, worker-cancel, dispose, and onEnd scenarios passed");
 }
 
 main().catch(error => {

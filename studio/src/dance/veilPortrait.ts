@@ -1,6 +1,8 @@
 import * as THREE from "three";
 
 export type VeilPortrait = {
+  dark?: number;
+  concertPalette?: boolean;
   camera: THREE.Camera;
   key: THREE.DirectionalLight;
   rim: THREE.DirectionalLight;
@@ -13,7 +15,7 @@ export type VeilPortrait = {
 // Orient the short axis of each flattened Gaussian consistently, using
 // the head envelope to suppress flicker on hair and round splats.
 const program = `
-Gsplat veilPortrait(Gsplat s, vec3 key, vec3 rim, vec3 side, vec3 eye, vec3 power, vec3 wind, vec3 trailing, vec3 gaze, vec3 rimTint) {
+Gsplat veilPortrait(Gsplat s, vec3 key, vec3 rim, vec3 side, vec3 eye, vec3 power, vec3 wind, vec3 trailing, vec3 gaze, vec3 rimTint, vec4 edgeTint) {
   if (!isGsplatActive(s.flags)) return s;
   // Small iris-region warp for this PLY only. Keep lids and sclera anchored.
   vec2 iris = (vec2(abs(s.center.x), s.center.y) - vec2(.031, .123)) / vec2(.009, .006);
@@ -68,9 +70,13 @@ Gsplat veilPortrait(Gsplat s, vec3 key, vec3 rim, vec3 side, vec3 eye, vec3 powe
   // Reduce the baked frontal fill in the pause before the downbeat.
   float lit = smoothstep(.14, 1., power.x);
   base *= mix(.35, 1., lit) * (.87 + .17 * soft);
-  vec3 bounce = vec3(.34, .155, .082) * amber * power.y + vec3(.26, .078, .044) * red * power.z;
-  bounce *= rimTint;
-  base += bounce * (.19 + .81 * edge) * (.56 + .44 * hair);
+  if (edgeTint.a > .5) {
+    vec3 bounce = .27 * rimTint * amber * power.y + .20 * edgeTint.rgb * red * power.z;
+    base += bounce * (.08 + .92 * edge) * (.14 + .86 * hair);
+  } else {
+    vec3 bounce = vec3(.34, .155, .082) * amber * power.y + vec3(.26, .078, .044) * red * power.z;
+    base += bounce * rimTint * (.19 + .81 * edge) * (.56 + .44 * hair);
+  }
   base += hair * crown * vec3(.044, .029, .026) * soft * power.x;
   // Cylindrical highlight along the bob. Keep it off lashes and dark brows.
   float locks = hair * max(region, crown * smoothstep(.135, .193, s.center.y));
@@ -79,8 +85,14 @@ Gsplat veilPortrait(Gsplat s, vec3 key, vec3 rim, vec3 side, vec3 eye, vec3 powe
   float fibre = dot(tangent, halfLight) - .18 + .057 * sin(280. * radial.x + 63. * radial.y);
   float gloss = exp(-38. * fibre * fibre) * soft * locks;
   base += vec3(.108, .082, .068) * gloss * power.x;
-  base += vec3(.19, .107, .058) * locks * edge * amber * power.y * rimTint;
-  base += vec3(.16, .047, .021) * hair * free * amber * power.y;
+  vec3 lockTint = edgeTint.a > .5 ? vec3(.135) : vec3(.19, .107, .058);
+  vec3 tipTint = edgeTint.a > .5 ? .105 * rimTint : vec3(.16, .047, .021);
+  base += lockTint * locks * edge * amber * power.y * rimTint;
+  float coolEdge = edgeTint.a * smoothstep(.14,.38,rimTint.b-rimTint.r);
+  base += coolEdge * locks * sqrt(edge) * (.32*amber*rimTint*power.y + .21*red*edgeTint.rgb*power.z);
+  base += tipTint * hair * free * amber * power.y;
+  vec3 outline = vec3(.92,.005,.015) * min(1.,power.y) * edge * (amber + red) * (.46+.54*hair);
+  base = mix(base, .009*base + outline, gaze.z);
   s.rgba.rgb = base * mix(.78, 1., collar);
   return s;
 }
@@ -96,18 +108,20 @@ export function createPortraitLight(dyno: typeof import("@sparkjsdev/spark").dyn
   const trailing = dyno.dynoVec3(new THREE.Vector3());
   const gaze = dyno.dynoVec3(new THREE.Vector3());
   const rimTint = dyno.dynoVec3(new THREE.Vector3(1, 1, 1));
+  const edgeTint = dyno.dynoVec4(new THREE.Vector4());
   const modifier = dyno.dynoBlock({ gsplat: dyno.Gsplat }, { gsplat: dyno.Gsplat }, ({ gsplat }) => {
     return dyno.dyno({
-      inTypes: { source: dyno.Gsplat, key: "vec3", rim: "vec3", side: "vec3", eye: "vec3", power: "vec3", wind: "vec3", trailing: "vec3", gaze: "vec3", rimTint: "vec3" },
+      inTypes: { source: dyno.Gsplat, key: "vec3", rim: "vec3", side: "vec3", eye: "vec3", power: "vec3", wind: "vec3", trailing: "vec3", gaze: "vec3", rimTint: "vec3", edgeTint: "vec4" },
       outTypes: { gsplat: dyno.Gsplat },
-      inputs: { source: gsplat, key, rim, side, eye, power, wind, trailing, gaze, rimTint },
+      inputs: { source: gsplat, key, rim, side, eye, power, wind, trailing, gaze, rimTint, edgeTint },
       globals: () => [program],
       statements: ({ inputs: i, outputs: o }) => [
-        `${o.gsplat} = veilPortrait(${i.source}, ${i.key}, ${i.rim}, ${i.side}, ${i.eye}, ${i.power}, ${i.wind}, ${i.trailing}, ${i.gaze}, ${i.rimTint});`,
+        `${o.gsplat} = veilPortrait(${i.source}, ${i.key}, ${i.rim}, ${i.side}, ${i.eye}, ${i.power}, ${i.wind}, ${i.trailing}, ${i.gaze}, ${i.rimTint}, ${i.edgeTint});`,
       ],
     }).outputs;
   });
   const inverse = new THREE.Quaternion();
+  const rgb = new THREE.Color();
   function direction(out: THREE.Vector3, light: THREE.DirectionalLight) {
     out.subVectors(light.position, light.target.position).normalize().applyQuaternion(inverse);
   }
@@ -122,9 +136,18 @@ export function createPortraitLight(dyno: typeof import("@sparkjsdev/spark").dyn
       power.value.set(rig.key.intensity, rig.rim.intensity / 4.8, rig.edge.intensity / 3.1);
       wind.value.copy(tipWind);
       trailing.value.copy(rig.trailing).applyQuaternion(inverse);
-      gaze.value.set(look?.x ?? 0, look?.y ?? 0, 0);
+      gaze.value.set(look?.x ?? 0, look?.y ?? 0, rig.dark ?? 0);
       const c = rig.rim.color;
-      rimTint.value.set(c.r, .44 + 2.37*c.g, .62 + 6.3*c.b);
+      if (rig.concertPalette) {
+        // The splat program edits the PLY's baked RGB before Spark's conversion.
+        rgb.copy(c).convertLinearToSRGB();
+        rimTint.value.set(rgb.r, rgb.g, rgb.b);
+        rgb.copy(rig.edge.color).convertLinearToSRGB();
+        edgeTint.value.set(rgb.r, rgb.g, rgb.b, 1);
+      } else {
+        rimTint.value.set(c.r, .44 + 2.37*c.g, .62 + 6.3*c.b);
+        edgeTint.value.w = 0;
+      }
     },
   };
 }

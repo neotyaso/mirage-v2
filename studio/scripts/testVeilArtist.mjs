@@ -8,7 +8,9 @@ import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 
 const hook = registerHooks({
   resolve(specifier, context, next) {
-    if ((context.parentURL?.endsWith("/mixamo.ts") || context.parentURL?.endsWith("/veilContact.ts") || context.parentURL?.endsWith("/veilArtist.ts")) && specifier.startsWith("./")) specifier += ".ts";
+    if (context.parentURL?.endsWith(".ts") && /^\.\/[\w-]+$/.test(specifier)) {
+      specifier += ".ts";
+    }
     const result = next(specifier, context);
     return specifier.endsWith(".ts") ? { ...result, format: "module-typescript" } : result;
   },
@@ -94,6 +96,24 @@ for (const cut of portraits) {
 const body = rig.model.getObjectByName("Mirage_Body");
 assert.ok(body instanceof THREE.SkinnedMesh);
 assert.ok(body.material instanceof THREE.MeshPhysicalMaterial);
+assert.equal(body.material.emissive.getHex(), 0);
+assert.equal(body.material.emissiveMap, null);
+assert.ok(body.material.sheen > 0);
+const physical = THREE.ShaderLib.physical;
+const shader = {
+  uniforms: {},
+  vertexShader: physical.vertexShader,
+  fragmentShader: physical.fragmentShader,
+};
+body.material.onBeforeCompile(shader);
+assert.equal(shader.uniforms.veilSway?.value, fabric);
+assert.notEqual(shader.vertexShader, physical.vertexShader);
+assert.notEqual(shader.fragmentShader, physical.fragmentShader);
+assert.ok(shader.vertexShader.includes("uniform vec3 veilSway[3]") && shader.vertexShader.includes("varying vec3 garment"));
+assert.ok(shader.vertexShader.includes("#include <begin_vertex>") && shader.vertexShader.includes("#include <skinning_vertex>"));
+assert.ok(shader.fragmentShader.includes("varying vec3 garment") && shader.fragmentShader.includes("material.sheenColor"));
+assert.ok(shader.fragmentShader.includes("#include <metalnessmap_fragment>") && shader.fragmentShader.includes("#include <lights_physical_fragment>"));
+assert.equal(shader.fragmentShader.match(/totalEmissiveRadiance/g)?.length, physical.fragmentShader.match(/totalEmissiveRadiance/g)?.length);
 const { position, skinIndex, skinWeight } = body.geometry.attributes;
 assert.ok(position.array.every(Number.isFinite));
 const boots = [];

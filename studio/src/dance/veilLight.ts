@@ -4,8 +4,11 @@ import * as THREE from "three";
 // Store four depth slices, so the front drops don't darken the ones behind.
 export const lightProjection = `
   const vec4 depths = vec4(-10., -8., -6., -4.);
-  vec2 lightUV(vec3 world) {
-    vec2 projected = world.xy + vec2(-.43,.39) * (world.z + 4.);
+  vec2 lightUV(vec3 world, vec4 cue) {
+    // Shared projection for both density writers and shadow receivers.
+    float sweep = cue.w * (1.-cue.x) * sin(cue.z*1.64);
+    vec2 slope = vec2(-.43,.39) + sweep * vec2(.22,.07);
+    vec2 projected = world.xy + slope * (world.z + 4.);
     return (projected - vec2(0., 1.3)) / vec2(15., 8.) + .5;
   }
 `;
@@ -27,8 +30,8 @@ const densityFragment = `
 export const throughSilk = `
   ${lightProjection}
   uniform sampler2D curtainLight;
-  float occlusion(vec3 world) {
-    vec2 uv = lightUV(world);
+  float occlusion(vec3 world, vec4 cue) {
+    vec2 uv = lightUV(world,cue);
     vec2 border = smoothstep(vec2(0.), vec2(.09), min(uv, 1. - uv));
     vec4 behind = smoothstep(vec4(.75), vec4(2.35), world.z - depths);
     vec4 mass = textureLod(curtainLight, uv, 2.15);

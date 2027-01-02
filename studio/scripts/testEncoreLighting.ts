@@ -153,9 +153,10 @@ function captureSnapshot(rig: Rig): number[] {
   const focus = createVeilFocus(stage, rear, light, encoreRig);
   assert.equal(stage.children.length, 2, "encore must add zero extra scene meshes or passes");
   const screen = stage.children[1] as THREE.Mesh<THREE.PlaneGeometry, THREE.ShaderMaterial>;
+  const standard = createVeilConcert({ encore: false });
   assert.deepEqual(
     Object.keys(screen.material.uniforms).sort(),
-    ["backgroundPlate", "curtainLight", "gel", "landingZ", "laneCenter", "laneInner", "laneOuter", "rays", "spread", "wash"],
+    [...Object.keys(standard.uniforms), "backgroundPlate", "curtainLight", "rays", "spread"].sort(),
   );
   assert.ok(screen.material.fragmentShader.includes(concertGLSL));
   focus.dispose();

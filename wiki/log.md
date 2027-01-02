@@ -39,3 +39,11 @@
 - 2027-01-01 [Feature/Verify]: [ステージの性能と軸足補正](dev/veil.md)・[曲切替と操作表示](dev/auto-direction.md)の7件を統合。Chromeと保存済み11曲で検証。水平補正は選択式。
 
 - 2027-01-02 [Integration]: agyの5件を統合。[VEIL](dev/veil.md)の視線・衣装、表情・髪、照明は選択式を維持。拍解析・モーション取得も含め一括テスト18本が通過。
+
+- 2027-01-02 [Feature/Verify]: [VEIL](dev/veil.md#12灯のライブ照明)の12灯・暗転・煙と[学習曲の打音同期](dev/auto-direction.md)を追加。横縦のChrome画像を保存。test:stage、test:veil 計20本と本番ビルドが通過。
+
+- 2027-01-02 [Feature/Verify]: [VEILの煙と逆光](dev/veil.md#煙と逆光の調整)を調整し、[スネア直後の低音漏れ](dev/auto-direction.md)に対する検出閾値を修正。横縦の画面確認、20本のテスト、本番ビルドが通過。
+
+- 2027-01-02 [Feature/Verify]: [吊り照明・幕の動的な影・煙・色調整](dev/veil.md#吊り照明と透過光)を追加。[学習曲の暗転](dev/auto-direction.md#学習曲で暗転が続く問題)を11曲で検証し、横縦の画面確認、全21本のテスト、本番ビルドが通過。
+
+- 2027-01-02 [Feature/Verify]: [衣装の素材分けと吊り機材撤去](dev/veil.md#衣装と機材を映さない照明)、[標準曲・学習曲の1回再生](dev/auto-direction.md#1曲でダンスを終了)。Chromeで無音の終了・再開を確認。機材専用テストを除いた20本と本番ビルドが通過。

@@ -120,6 +120,7 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
   let styleOverride: DanceStyle | null = null;
   let clipOverride: string | null = null;
   let learnedStream: LearnedStream | null = null;
+  let learnedTrackToken: number | undefined;
   const learnedLifetime = createLearnedLifetime({
     actions,
     getMixer: () => mixer,
@@ -257,6 +258,31 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
     if (mode === "dance" && !walkTarget) applySection(bar);
   };
 
+  audio.onEnd = () => {
+    const pending = pendingAtBar;
+    pendingAtBar = null;
+    autoDance = false;
+    justRestarted = false;
+    styleOverride = null;
+    clipOverride = null;
+    sectionStartBar = -1;
+    if (learnedStream && !generatedRoot) stageY = 0;
+    learnedStream = null;
+    pulse = 0;
+    if (!walkTarget && mode !== "talk") {
+      baseClip = "Idle";
+      desiredClip = "Idle";
+      if (!generatedPlaying) fadeTo("Idle");
+      setMode("idle");
+    }
+    // Retire this track's motion data while a newly requested track can keep loading.
+    if (learnedTrackToken !== undefined) learnedLifetime.abort(learnedTrackToken);
+    learnedTrackToken = undefined;
+    // A style change queued for the next bar belongs to the finished song.
+    if (pending && pending.kind !== "dance") pending.run();
+    justRestarted = false;
+  };
+
   const smoothAngle = (value: number, target: number, dt: number, rate = 10) => {
     const delta = Math.atan2(Math.sin(target - value), Math.cos(target - value));
     return value + delta * (1 - Math.exp(-rate * dt));
@@ -289,7 +315,8 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
   let hybridHead: Hybrid3dgsHeadController | null = null;
   let alignBoots: ReturnType<typeof createVeilContact> = null;
   let opening: ReturnType<typeof createVeilOpening> | null = null;
-  const avatar = new URLSearchParams(window.location.search).get("avatar") ?? "mixamo";
+  const stageQuery = new URLSearchParams(window.location.search);
+  const avatar = stageQuery.get("avatar") ?? "mixamo";
   if (avatar !== "vrm") {
     const charDef = avatar === "robot" ? ROBOT : avatar === "michelle" ? MICHELLE : undefined;
     loadMixamoRig(new GLTFLoader(), charDef)
@@ -411,6 +438,7 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
       const stop = () => {
         const prev = current;
         learnedStream = null;
+        learnedTrackToken = undefined;
         clipOverride = null;
         audio.stop(fadeBars);
         autoDance = false;
@@ -432,7 +460,8 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
         if (insideBar) justRestarted = true;
         const prev = current;
         learnedStream = null;
-        autoDance = true;
+        learnedTrackToken = undefined;
+        autoDance = false;
         styleOverride = null;
         clipOverride = null;
         sectionStartBar = -1;
@@ -443,7 +472,11 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
           setMode("idle");
         }
         learnedLifetime.clear(prev);
-        void audio.playTrack(trackId).then(() => syncSpeed());
+        void audio.playTrack(trackId).then(started => {
+          if (!started) return;
+          autoDance = true;
+          syncSpeed();
+        }).catch(error => console.error("AUDIO start failed", error));
       };
       if (audio.playing) pendingAtBar = { kind: "play", run: () => play(true) };
       else play(false);
@@ -461,6 +494,7 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
       if (pendingAtBar?.kind === "dance") pendingAtBar = null;
       const prev = current;
       learnedStream = null;
+      learnedTrackToken = undefined;
       clipOverride = null;
       walkTarget = null;
       audio.setDucked(true);
@@ -530,13 +564,14 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
           lifetime: learnedLifetime,
           cancelled: () => disposed || !learnedLifetime.isCurrent(myToken),
           start: async (stream, clipName0, audioUrl) => {
-            await audio.playUrl(audioUrl, true, () => disposed || !learnedLifetime.isCurrent(myToken));
-            if (disposed || !learnedLifetime.isCurrent(myToken) || !audio.isExternal) {
+            const started = await audio.playUrl(audioUrl, false, () => disposed || !learnedLifetime.isCurrent(myToken));
+            if (!started || disposed || !learnedLifetime.isCurrent(myToken)) {
               learnedLifetime.abort(myToken);
               return false;
             }
             const prev = current;
             learnedStream = stream;
+            learnedTrackToken = myToken;
 
             walkTarget = null;
             generatedPlaying = false;
@@ -811,7 +846,7 @@ export function mountStage(host: HTMLDivElement, bindings: StageBindings) {
 
     const directing = (portrait || audio.analysis) && rhythm.playing && (!audio.isExternal || learnedStream) && mode === "dance" && !reduceMotion && !generatedPlaying;
     const direction = !directing ? undefined : audio.analysis
-      ? autoDirector(audio.analysis, beat, learnedStream?.frames)
+      ? autoDirector(audio.analysis, beat, learnedStream?.frames, audio.getPlaybackTime())
       : !audio.isExternal && !learnedStream ? directionAt(audio.track, beat, TRACKS[audio.track].bars) : undefined;
     const intro = Math.min(1, elapsed / 1.6);
     const ease = 1 - Math.pow(1 - intro, 3);

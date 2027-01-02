@@ -54,21 +54,22 @@ function pointOnShaft(side: number, lane: number, rig: ConcertRigSnapshot, frac:
   assert.equal(screen.material.depthWrite, false);
   assert.equal(screen.material.transparent, true);
 
-  // Uniform interface preserved identically.
+  // Both banks share the rig uniforms.
   const u = screen.material.uniforms;
   assert.equal(u.wash, rig.uniforms.wash);
   assert.equal(u.gel, rig.uniforms.gel);
   assert.equal(u.landingZ, rig.uniforms.landingZ);
-  for (const key of ["laneInner", "laneCenter", "laneOuter"] as const) {
+  for (const key of ["laneInner", "laneCenter", "laneOuter", "liveState", "rearBeams", "accent"] as const) {
     assert.equal(u[key], rig.uniforms[key]);
   }
+  assert.equal(u.rearBeams.value.length, 6);
   assert.equal(u.curtainLight.value, light);
   assert.ok(u.backgroundPlate.value instanceof THREE.Texture);
   assert.ok(u.rays.value instanceof THREE.Matrix4);
   assert.ok(u.spread.value instanceof THREE.Vector2);
   assert.deepEqual(
     Object.keys(u).sort(),
-    ["backgroundPlate", "curtainLight", "gel", "landingZ", "laneCenter", "laneInner", "laneOuter", "rays", "spread", "wash"],
+    ["accent", "backgroundPlate", "curtainLight", "gel", "landingZ", "laneCenter", "laneInner", "laneOuter", "liveState", "rays", "rearBeams", "spread", "wash"],
     "no unexpected extra uniforms added to veilFocus",
   );
 

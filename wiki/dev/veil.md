@@ -4,6 +4,29 @@
 
 開発サーバーの [VEIL](http://localhost:3000/dance?bg=veil) で WATCH VEIL を選択する。マイクは不要。通常の `/dance` は VOID を維持。比較ページはローカルのブラウザで開く。
 
+## 12灯のライブ照明
+
+[通常版](http://localhost:3000/dance?bg=veil) は自動演出中に12灯を使用。[従来の6灯](http://localhost:3000/dance?bg=veil&live=0) と比較できる。減動設定時・停止時には追加演出を解除する。Encore は従来の6灯の動きを変える独立したオプション。
+
+- [liveScore.ts](../../studio/src/dance/liveScore.ts) は標準曲を拍指定で演出。0拍から深紅の逆光、8拍で顔を照らし、32拍と160拍の直前に暗転。64拍で交差、96拍で青紫、160拍で全面開放、224拍から終幕。[学習曲の推定](auto-direction.md) は再生時刻と小節を使う。
+- [liveRig.ts](../../studio/src/dance/liveRig.ts) で奥6本の着地点、強さ、色を個別に設定。既存の背景と床のシェーダーを使い、煙、光粒、光源のフレアを近似。追加の描画パスなし。GLBの環境光と3DGS頭部の焼き込まれた明るさを同時に落とす。
+- Chromeでの[通常版](../../docs/stage-concepts/mirage/veil/live/opening.jpg)。以下はEncore・視線・表情を有効化し、音声時計を指定拍に固定した比較。3拍目の[旧版](../../docs/stage-concepts/mirage/veil/live/before.jpg)・[新版](../../docs/stage-concepts/mirage/veil/live/after.jpg)・[縦画面](../../docs/stage-concepts/mirage/veil/live/vertical.jpg)、[寄り](../../docs/stage-concepts/mirage/veil/live/portrait.jpg)、[サビ](../../docs/stage-concepts/mirage/veil/live/drop.jpg)、[ラスサビ](../../docs/stage-concepts/mirage/veil/live/finale.jpg)。
+- 2027-01-02 に開発版Chromeで896×504と390×844の表示を確認。サビ付近の45回のrequestAnimationFrameは約60Hz。GPU描画時間・スマホ実機・通し再生時の同期精度は未測定。
+
+### 衣装と機材を映さない照明
+
+[veilCostume.ts](../../studio/src/dance/veilCostume.ts) は元のGLBと衣装の揺れを維持し、変形前の座標でサテン、ニット、薄手の袖、革の肩とブーツの反射を分ける。縫い目には深紅の細い縁取りを入れ、金具の反射を抑えた。照明機材とトラスの3Dモデル、機材を映す専用のカメラ補正は撤去。12灯の光の筋、幕の透過光と床の反射は継続する。
+
+幕の密度を書き込む時と影を読む時に共通の投影角度を使う。光量と拍に応じて投影方向を動かし、薄い折り目には透過光を加える。奥の光の筋は視線と光軸の最近点および視線方向の前後2点で煙の濃度を近似する。[veilGrade.ts](../../studio/src/dance/veilGrade.ts) は背景・床の明部を緩やかに圧縮し、暗部をわずかに寒色へ寄せる。顔の色は直接変えない。
+
+開発版ChromeでEncore・視線・表情を有効にして指定拍で撮影。[衣装](../../docs/stage-concepts/mirage/veil/live/costume.jpg)・[縦画面](../../docs/stage-concepts/mirage/veil/live/costume-phone.jpg)・[ラスサビ](../../docs/stage-concepts/mirage/veil/live/lights.jpg)・[寄り](../../docs/stage-concepts/mirage/veil/live/costume-close.jpg)。縦画面は390×844のブラウザ表示。
+
+### 煙と逆光の調整
+
+奥6灯は、視線と光軸が最も近い位置の煙を使って光の芯と外周の散乱を変える。光が重なる部分は明るさを圧縮する。カメラに固定した霧や多段のレイマーチは使わない。青紫の区間では、幕と床に同じ色補正を使う。衣装に当たる左右の逆光を3DGSにも渡し、髪の縁を中心に反映する。
+
+開発版ChromeでEncore・視線・表情を有効化し、音声時計を固定して撮影。105拍目の[変更前](../../docs/stage-concepts/mirage/veil/live/bridge-before.jpg)・[変更後](../../docs/stage-concepts/mirage/veil/live/bridge.jpg)・[縦画面](../../docs/stage-concepts/mirage/veil/live/bridge-phone.jpg)、[170拍目の光の筋](../../docs/stage-concepts/mirage/veil/live/haze.jpg)。サビ付近の45回の描画コールバックは横縦とも約60Hz。スマートフォン実機の性能は未検証。
+
 ## 2027-01-02 演出の比較
 
 [3機能を有効にしたVEIL](http://localhost:3000/dance?bg=veil&artistFollow=1&portraitDynamics=1&encore=1) で WATCH VEIL を選ぶ。通常の VEIL では3機能とも無効。個別に比較するときは対象のパラメータだけを bg=veil に追加する。
@@ -26,7 +49,7 @@
 
 [本番ビルドの無音動画](../../docs/stage-concepts/mirage/veil/concert.mp4) ・ [19秒の逆光](../../docs/stage-concepts/mirage/veil/spotlight.jpg) ・ [32秒のウインク](../../docs/stage-concepts/mirage/veil/wink.jpg)
 
-- [lightingPatterns.ts](../../studio/src/dance/lightingPatterns.ts) と [veilConcert.ts](../../studio/src/dance/veilConcert.ts) は6本の着地点を個別に制御し、扇・交差・収束・ウェーブを切り替える。空気と床は同じ座標を参照し、中央2灯は実スポットとも同期する。暗転終盤に輪郭を残し、ドロップで開く。顔の寄りでは光の筋を抑え、減動設定で追加照明をリセットする。
+- [lightingPatterns.ts](../../studio/src/dance/lightingPatterns.ts) と [veilConcert.ts](../../studio/src/dance/veilConcert.ts) は従来の6本の着地点を個別に制御し、扇・交差・収束・ウェーブを切り替える。空気と床は同じ座標を参照し、中央2灯は実スポットとも同期する。暗転終盤に輪郭を残し、ドロップで開く。顔の寄りでは光の筋を抑え、減動設定で追加照明をリセットする。
 - [veilAtmosphere.ts](../../studio/src/dance/veilAtmosphere.ts) は既存の背景描画で光の散乱と距離減衰を近似する。中央の頭部付近と光の重なりを抑える。人物の移動には追従しない。Chromeの映像比較で芯の広がりを0.036から0.031、霞の強度を0.34から0.27に調整。暗転時は背景を最大32%追加減光した。
 - 2027-01-01 本番版のChromeで標準曲の横画面（1600×900）と学習曲の縦画面（720×1280）を確認。縦画面はデスクトップでの再現。実機のGPU時間・発熱は未計測。上の動画は変更前の記録。
 - 顔に寄る5カットの acting は、伏し目から笑顔になる reveal、片眉を上げる wink、流し目と困り眉の wistful、笑みを引く resolve、最後に目を伏せる farewell。目を先に動かして首と肩を遅らせ、カメラ目線の最中は自動瞬きを弱める。[両目が閉じた原因と対策](face-morphs.md)も参照。

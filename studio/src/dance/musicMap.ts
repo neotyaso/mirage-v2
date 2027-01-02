@@ -1,3 +1,4 @@
+import { detectDrumEvents, type DrumEvent } from "./drumEvents";
 import type { TrackSection } from "./show";
 import {
   ANALYSIS_HZ,
@@ -48,6 +49,8 @@ export type MusicMap = {
   duration: number;
   confidence: number;
   bars: MusicBar[];
+  drums?: DrumEvent[];
+  warmth?: number;
   /** Detected recurring energetic sections at bar resolution. */
   recurringSections?: MusicRecurringSection[];
   /** Aggregate confidence and signal quality summary for additive analysis fields. */
@@ -163,6 +166,8 @@ export function analyseMusic({ pcm, rate, duration, gridOverride }: Samples): Mu
     duration: features.duration,
     confidence: grid.confidence,
     bars,
+    drums: detectDrumEvents(pcm, rate, features),
+    warmth: limit(.65 + bars.reduce((sum, b) => sum + b.bass - b.brightness, 0) / Math.max(1, bars.length)),
     recurringSections: structure.recurringSections,
     analysis: {
       accentConfidence: accentResult.overallConfidence,

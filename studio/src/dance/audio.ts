@@ -75,6 +75,8 @@ export class DanceAudio {
   onBeat: (() => void) | null = null;
   /** 小節の頭で呼ばれる。MCのタイミング用。 */
   onBar: (() => void) | null = null;
+  /** 現在の音源が曲末まで再生された時。停止と切り替えは対象外。 */
+  onEnd: (() => void) | null = null;
 
   get bpm() {
     return this.isExternal ? this.analysis?.bpm ?? 120 : this._bpm;
@@ -146,6 +148,22 @@ export class DanceAudio {
   private clearBeatTimers() {
     for (const id of this.beatTimers) globalThis.clearTimeout(id);
     this.beatTimers.clear();
+  }
+
+  private watchEnd(source: AudioBufferSourceNode) {
+    source.onended = () => {
+      if (this.source !== source || this.disposed) return;
+      this.source = null;
+      source.onended = null;
+      source.disconnect();
+      this._playing = false;
+      this.clearBeatTimers();
+      if (this.timer !== null) globalThis.clearInterval(this.timer);
+      this.timer = null;
+      this.analysis = undefined;
+      this.customDuration = 0;
+      this.onEnd?.();
+    };
   }
 
   private clearFadingSource() {
@@ -221,18 +239,14 @@ export class DanceAudio {
     this.customDuration = 0;
     this.startAt = 0;
     this.externalBeat = -1;
-    source.loop = true;
-    source.loopStart = 0;
-    // ループ末尾の MP3 パディングを拍境界で切って、周回ごとのズレを防ぐ
+    source.loop = false;
     const track = TRACKS[targetTrack];
-    const naturalBeat = 60 / track.bpm;
-    const loopEnd = Math.min(buffer.duration, Math.round(buffer.duration / naturalBeat) * naturalBeat);
-    source.loopEnd = Math.max(naturalBeat * 4, loopEnd);
     const rate = this._bpm / track.bpm;
     source.playbackRate.value = rate;
     source.connect(this.music!);
     source.start(startAt);
     this.source = source;
+    this.watchEnd(source);
 
     this._playing = true;
     this.music?.gain.cancelScheduledValues(ctx.currentTime);
@@ -243,6 +257,7 @@ export class DanceAudio {
     this.nextBeatAt = this.anchor;
     this.beatCount = 0;
     if (this.timer === null) this.timer = globalThis.setInterval(() => this.tick(), 25);
+    return true;
   }
 
   /** 曲を止める。fadeBars は 4/4 の小節数。 */
@@ -267,6 +282,7 @@ export class DanceAudio {
     const source = this.source;
     this.source = null;
     if (source) {
+      source.onended = null;
       this.clearFadingSource();
       this.fadingSource = source;
       try {
@@ -287,11 +303,11 @@ export class DanceAudio {
   }
 
   async playTrack(trackId: TrackId) {
-    await this.start(trackId);
+    return this.start(trackId);
   }
 
   /** 外部取得した MP3（/audio/learned/*.mp3 等）をそのまま再生する。 */
-  async playUrl(url: string, loop = true, cancelled = () => false) {
+  async playUrl(url: string, loop = false, cancelled = () => false) {
     if (this.disposed || cancelled()) return;
     this.abortFetch();
     this.cancelAnalysis?.();
@@ -338,6 +354,7 @@ export class DanceAudio {
     source.connect(this.music!);
     source.start(startAt);
     this.source = source;
+    this.watchEnd(source);
     this._playing = true;
     this.music?.gain.cancelScheduledValues(ctx.currentTime);
     this.music?.gain.setTargetAtTime(this._ducked ? 0.28 : 1, ctx.currentTime, 0.06);
@@ -346,13 +363,15 @@ export class DanceAudio {
     this.nextBeatAt = startAt;
     this.beatCount = 0;
     if (this.timer === null) this.timer = globalThis.setInterval(() => this.tick(), 25);
+    return true;
   }
 
   /** 現在再生中のカスタム曲（playUrl）の経過秒数（ループ時は折り返し）。 */
   getPlaybackTime(): number {
     if (!this.ctx || !this._playing) return 0;
     const elapsed = Math.max(0, this.ctx.currentTime - (this.isExternal ? this.startAt : this.anchor));
-    return this.customDuration > 0 ? elapsed % this.customDuration : elapsed;
+    if (!this.isExternal) return elapsed;
+    return this.source?.loop ? elapsed % this.customDuration : Math.min(elapsed, this.customDuration);
   }
 
   /** 描画用の拍位相。音と3Dの揺れを同じクロックに乗せる。 */
@@ -362,7 +381,7 @@ export class DanceAudio {
     const beats = Math.max(0, ((this.ctx.currentTime - this.anchor) * this.anchorBpm) / 60);
     const local = this.isExternal
       ? Math.max(0, (this.getPlaybackTime() - (this.analysis?.firstBeat ?? 0)) * this.bpm / 60)
-      : beats % (track.bars * 4);
+      : Math.min(beats, track.bars * 4 - 1e-6);
     return {
       phase: local % 1,
       beat: Math.floor(local) % 4,
@@ -386,6 +405,7 @@ export class DanceAudio {
     if (this.timer !== null) globalThis.clearInterval(this.timer);
     this.timer = null;
     this.stopSource();
+    this.onEnd = null;
     this.buffer = null;
     this.bufferTrack = null;
     this.analysis = undefined;
@@ -424,6 +444,7 @@ export class DanceAudio {
     const source = this.source;
     this.source = null;
     if (!source) return;
+    source.onended = null;
     try {
       source.stop();
     } catch {

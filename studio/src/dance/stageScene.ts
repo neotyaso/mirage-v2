@@ -173,6 +173,9 @@ export function createStageScene(host: HTMLDivElement, deck: number) {
     ownedObjects,
   });
 
+  const crimson = new THREE.Color(0xff0623);
+  const violetRim = new THREE.Color(0x9b80fc);
+  const violetEdge = new THREE.Color(0x737fff);
   const gel = new THREE.Color(), gelPos = new THREE.Vector3();
   return { isVeil, portrait, scene, camera, renderer, composer, loadSpark: splats.loadSpark, contactShadow, disposeScene,
     updateLights(dt: number, section: TrackSection | null, beat: number, pulse: number, reduced: boolean, direction?: Direction) {
@@ -183,9 +186,17 @@ export function createStageScene(host: HTMLDivElement, deck: number) {
       if (portrait && cue) {
         const light = cue.glow.value - 1;
         const k = reduced ? 1 : 1 - Math.exp(-7 * dt);
+        const show = cue.rig.live;
+        const dark = show.state.x;
+        const fill = 1 - .995 * dark;
+        const concertPalette = dark > 0 || show.state.y > 0 || show.state.w > 0;
+        const bridge = concertPalette && direction?.live?.phase === "bridge";
+        portrait.concertPalette = concertPalette;
         portrait.trailing.lerp(cue.wind, k);
-        rimLight.color.lerp(gel.setHex(look.rim), k);
-        portrait.edge.color.lerp(gel.setHex(look.edge), k);
+        const targetRim = bridge ? gel.copy(violetRim) : gel.setHex(look.rim);
+        rimLight.color.lerp(targetRim.lerp(crimson, dark), k);
+        const targetEdge = bridge ? gel.copy(violetEdge) : gel.setHex(look.edge);
+        portrait.edge.color.lerp(targetEdge.lerp(crimson, dark), k);
         const { wash, tint } = cue.rig;
         const close = direction?.shot === "portrait" || direction?.shot === "closeup_pan";
         const sil = reduced ? 0 : cue.rig.silhouette;
@@ -211,9 +222,29 @@ export function createStageScene(host: HTMLDivElement, deck: number) {
         spotB.angle = .55 - .38 * live;
         spotA.intensity = spotA.intensity * liftFront + (340 + 45 * release) * live * wash.z;
         spotB.intensity = spotB.intensity * liftFront + (340 + 45 * release) * live * wash.z;
-        key.intensity = THREE.MathUtils.lerp(key.intensity, (1.04 * look.key + .35 * light + .12 * release) * liftKey, k);
+        const targetKey = (1.04 * look.key + .35 * light + .12 * release + .19 * show.voice) * liftKey;
+        key.intensity = THREE.MathUtils.lerp(key.intensity, targetKey * fill, k);
         rimLight.intensity = 4.8 + 3.8 * light + 4 * live + 4.4 * sil + 1.6 * blackout * (1 - sil) + 1.2 * release;
         portrait.edge.intensity = 3.1 + 3.3 * light + 3 * live + 2.8 * sil + .9 * release;
+        hemiLight.intensity = .4 * fill;
+        scene.environmentIntensity = .32 * fill;
+        front.intensity *= fill;
+        faceFill.intensity = (faceFill.intensity + .46 * show.voice) * fill;
+        spotA.intensity *= fill;
+        spotB.intensity *= fill;
+
+        rimLight.intensity += 2.2 * show.state.y;
+        portrait.edge.intensity += 1.6 * show.state.y;
+        // Preserve the rim during blackout. Keep reflections off the front
+        // of the shoulders when the stage is already bright.
+        const rimGain = concertPalette ? THREE.MathUtils.lerp(bridge ? .89 : .79, 1, dark) : 1;
+        rimLight.intensity *= rimGain;
+        portrait.edge.intensity *= rimGain;
+        const tail = direction?.live?.phase === "outro" ? 1 - THREE.MathUtils.smoothstep(dark, .72, 1) : 1;
+        rimLight.intensity *= tail;
+        portrait.edge.intensity *= tail;
+        portrait.dark = dark;
+        bloom.strength += .065 * show.state.w + .035 * show.state.y;
       }
       concert?.(dt, section, beat, pulse, reduced);
     },

@@ -1,3 +1,4 @@
+import { neonScore, type LiveCue } from "./liveScore";
 import type { CameraShotId } from "./camera";
 import type { TrackId } from "./show";
 
@@ -16,7 +17,7 @@ export type Cut = {
   highAccent?: number;
   acting?: "reveal" | "wink" | "wistful" | "resolve" | "farewell";
 };
-export type Direction = Cut & { progress: number; index: number };
+export type Direction = Cut & { live?: LiveCue; progress: number; index: number };
 
 // Zero-based beats from the first downbeat. Four beats per bar.
 // Tracks without a score keep the automatic switcher.
@@ -59,5 +60,5 @@ export function directionAt(track: TrackId, beat: number, bars: number): Directi
   while (index && cuts[index].beat > local) index--;
   const cut = cuts[index];
   const end = cuts[index + 1]?.beat ?? bars * 4;
-  return { ...cut, index, progress: (local - cut.beat) / (end - cut.beat) };
+  return { ...cut, index, live: neonScore(local), progress: (local - cut.beat) / (end - cut.beat) };
 }

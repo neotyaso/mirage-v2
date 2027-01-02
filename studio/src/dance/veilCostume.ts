@@ -143,7 +143,7 @@ function stageFabric(source: THREE.MeshStandardMaterial, fabric: THREE.Vector3[]
     map: source.map, normalMap: source.normalMap, normalScale: source.normalScale,
     metalnessMap: source.metalnessMap, roughnessMap: source.roughnessMap,
     aoMap: source.aoMap, metalness: source.metalness, roughness: source.roughness,
-    sheen: .27, sheenRoughness: .64, sheenColor: new THREE.Color(.34, .19, .16),
+    sheen: .34, sheenRoughness: .56, sheenColor: new THREE.Color(.30, .17, .16),
   });
   cloth.onBeforeCompile = shader => {
     const bind = "varying vec3 garment;\n";
@@ -167,19 +167,42 @@ function stageFabric(source: THREE.MeshStandardMaterial, fabric: THREE.Vector3[]
         float sleeve = smoothstep(.231, .256, width);
         float thigh = smoothstep(.59, .63, garment.y) * (1. - smoothstep(.71, .77, garment.y));
         float sheer = max(sleeve, thigh);
-        float boot = 1. - smoothstep(.59, .64, garment.y);
-        float shoulder = smoothstep(1.175, 1.28, garment.y) * smoothstep(.055, .14, width);
-        float belt = 1. - smoothstep(.05, .063, abs(garment.y - 1.059));
-        float leather = max(boot, max(shoulder, belt)) * (1. - sleeve);
+        float boot = (1. - smoothstep(.59, .64, garment.y)) * (1. - sleeve);
+        float shoulder = smoothstep(1.175, 1.28, garment.y) * smoothstep(.055, .14, width) * (1. - sleeve);
+        float belt = (1. - smoothstep(.05, .063, abs(garment.y - 1.059))) * (1. - sleeve);
+        float leather = max(boot, max(shoulder, belt));
         float knit = (1. - leather) * (1. - sheer);
-        float warp = 112. * atan(garment.x, garment.z - .035);
-        float rib = cos(warp) * (1. - smoothstep(1.2, 3.6, fwidth(warp))) * knit;
+        float bodice = smoothstep(.90, 1.02, garment.y) * (1. - smoothstep(1.22, 1.29, garment.y));
+        float skirt = smoothstep(.70, .76, garment.y) * (1. - smoothstep(.96, 1.04, garment.y));
+        float pLine = width - mix(.056, .084, smoothstep(.74, 1.20, garment.y));
+        float pAA = max(.0006, 1.2 * fwidth(pLine));
+        float satinPanel = (1. - smoothstep(-pAA, pAA, pLine)) * (bodice + .7 * skirt) * knit;
+        float edgeSeam = (1. - smoothstep(.0006, .0024 + pAA, abs(pLine))) * (bodice + .8 * skirt) * knit;
+        float hemSeam = (1. - smoothstep(.0008, .0026 + max(.0005, fwidth(garment.y)), abs(garment.y - .728))) * knit;
+        float seamLine = max(edgeSeam, hemSeam);
+        float wU = 148. * atan(garment.x, garment.z - .035);
+        float wV = 210. * garment.y;
+        float warp = cos(wU) * (1. - smoothstep(1.1, 3.2, fwidth(wU)));
+        float crossThread = wV + .6 * wU;
+        float weft = cos(crossThread) * (1. - smoothstep(1.1, 3.2, fwidth(crossThread)));
+        float weave = (.65 * warp + .35 * weft) * knit;
+        float mU = 240. * garment.x;
+        float mV = 240. * garment.y;
+        float mesh = (.5 * cos(mU) * (1. - smoothstep(1.0, 2.8, fwidth(mU)))
+                    + .5 * cos(mV) * (1. - smoothstep(1.0, 2.8, fwidth(mV)))) * sleeve;
         vec3 dye = diffuseColor.rgb;
-        dye = dye * vec3(.95,.86,.88) + vec3(.004,.002,.0026);
-        dye += sheer * vec3(.026, .0084, .0058);
+        dye = dye * vec3(.93, .85, .87) + vec3(.004, .0022, .0028);
+        dye += sleeve * vec3(.022, .009, .0075) + thigh * vec3(.025, .0082, .0056);
+        dye *= 1. + .045 * mesh;
+        dye = mix(dye, dye * .82 + vec3(.003, .0025, .003), .65 * satinPanel);
+        // Oxblood piping stays in garment space and fades at subpixel widths.
+        float trim = seamLine * (1. - smoothstep(.003, .012, pAA));
+        dye = mix(dye, vec3(.082,.006,.012), .72 * trim);
         float seam = smoothstep(.078, .119, width) * smoothstep(.94, 1.05, garment.y)
                    * (1. - smoothstep(1.22, 1.29, garment.y));
-        dye = mix(dye, vec3(.012, .008, .009), .89 * seam);
+        dye = mix(dye, vec3(.011, .008, .009), .85 * seam);
+        dye = mix(dye, dye * .86 + vec3(.003, .003, .0038), .55 * boot);
+        dye = mix(dye, dye * .90 + vec3(.005, .0024, .0028), .45 * shoulder);
         // The two narrow straps and their buckles stay on the skinned waist.
         float strap = abs(abs(garment.y - 1.059) - .030);
         vec2 frame = vec2(abs(garment.x - .006), strap) - vec2(.011, .014);
@@ -190,14 +213,25 @@ function stageFabric(source: THREE.MeshStandardMaterial, fabric: THREE.Vector3[]
         float band = 1. - smoothstep(.008, .012, strap);
         float piping = 1. - smoothstep(.0004, .0018 + aa, abs(strap - .01));
         dye = mix(dye, vec3(.012, .009, .009) * (.64 + .52 * band + .81 * piping), .99 * belt);
-        diffuseColor.rgb = mix(dye * (1. + .15 * rib), vec3(.53, .46, .38), buckle);
-        metalnessFactor = mix(metalnessFactor * .36, .58, buckle);
-        float finish = mix(.71, .43, leather) - .043 * rib - .083 * band + .12 * seam + .096 * belt;
-        roughnessFactor = mix(mix(roughnessFactor, finish, .79), .26, buckle);
+        diffuseColor.rgb = mix(dye * (1. + .065 * weave), vec3(.32, .225, .14), buckle);
+        metalnessFactor = mix(metalnessFactor * .32, .74, buckle);
+        float finish = mix(.73, .44, satinPanel);
+        finish = mix(finish, .62, sleeve);
+        finish = mix(finish, .48, shoulder);
+        finish = mix(finish, .34, boot);
+        finish = mix(finish, .52, belt);
+        finish += -.032 * weave - .083 * band + .10 * seam + .11 * seamLine;
+        roughnessFactor = mix(mix(roughnessFactor, finish, .82), .37, buckle);
       `)
       .replace("#include <lights_physical_fragment>", `
         #include <lights_physical_fragment>
-        material.sheenColor *= .21 + .79 * knit;
+        float ndv = clamp(dot(normal, normalize(vViewPosition)), 0., 1.);
+        float graze = pow(1. - ndv, 2.4);
+        vec3 knitSheen = mix(vec3(.24, .13, .13), vec3(.22, .21, .24), satinPanel) * (.68 + .32 * weave + .28 * graze);
+        vec3 sleeveSheen = vec3(.28, .20, .21) * (.45 + .55 * graze);
+        vec3 leatherSheen = mix(vec3(.12, .08, .09), vec3(.14, .14, .16), boot);
+        material.sheenColor = mix(mix(knitSheen, sleeveSheen, sleeve), leatherSheen, leather) * (1. - buckle);
+        material.sheenRoughness = clamp(mix(mix(.58, .36, satinPanel), .46, sleeve) + .12 * leather, .25, .85);
       `);
   };
   return cloth;

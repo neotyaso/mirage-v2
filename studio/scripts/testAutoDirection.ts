@@ -79,6 +79,8 @@ Object.assign(audio, { ctx: clock, _playing: true, startAt: 3, customDuration: 1
 assert.ok(Math.abs(audio.getPlaybackTime()-.3) < 1e-6);
 assert.equal(audio.getPhase().beat, 0);
 clock.currentTime = 3+14+2.75;
+assert.equal(audio.getPlaybackTime(), 14);
+Object.assign(audio, { source: { loop: true } });
 assert.equal(audio.getPlaybackTime(), 2.75);
 assert.deepEqual(audio.getPhase(), { bar: 1, beat: 0, phase: .5, playing: true });
 

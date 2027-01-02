@@ -289,7 +289,7 @@ function createReferenceConcert() {
   };
 }
 
-type RigLike = ReturnType<typeof createVeilConcert>;
+type RigLike = ReturnType<typeof createReferenceConcert>;
 
 function assertTargetExact(actual: RigTarget, expected: RigTarget, label: string) {
   assert.equal(actual.pattern, expected.pattern, `${label}: pattern mismatch`);

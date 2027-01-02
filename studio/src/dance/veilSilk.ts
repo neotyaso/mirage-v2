@@ -13,6 +13,7 @@ export const curtainVertex = `
   ${clothPlayback}
   #ifdef DENSITY_PASS
     ${lightProjection}
+    uniform vec4 liveState;
   #endif
   attribute float fullness;
   uniform float time, lift, seed;
@@ -62,7 +63,7 @@ export const curtainVertex = `
     p.y += train * .008 * (1. + sin(uv.x * 16. + seed));
     world = (modelMatrix * vec4(p, 1.)).xyz;
     #ifdef DENSITY_PASS
-      gl_Position = vec4(2. * lightUV(world) - 1., 0., 1.);
+      gl_Position = vec4(2. * lightUV(world,liveState) - 1., 0., 1.);
     #else
       gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.);
     #endif
@@ -73,6 +74,7 @@ export const curtainFragment = `
   ${throughSilk}
   uniform sampler2D organza, silkSurface, silkFibre;
   uniform float density, sheen, seed, glow;
+  uniform vec4 liveState;
   uniform vec4 wash;
   uniform vec3 gel;
   uniform vec3 rake;
@@ -119,7 +121,11 @@ export const curtainFragment = `
     float exponent = 1. / max(.04, roughness * roughness);
     float spec = exp2(-exponent * (along * along * 3.2 + across * across * .32));
     float lit = .24 + .76 * abs(dot(n, lightDir));
-    float shade = occlusion(world);
+    float shade = occlusion(world,liveState);
+    float swing = sin(liveState.z*1.64);
+    float rakeX = world.x - 2.7*swing + .32*(world.y-1.5);
+    float shaft = liveState.w*(1.-liveState.x)*exp(-1.8*rakeX*rakeX);
+    float spill = shaft*exp(-2.3*shade)*(.28+.72*lit);
     float backlight = exp(-.75 * shade);
     float ridge = .5 + .5 * sin(2.2 * pleat + .8 * slub);
     float weight = density * (1. + .29 * grazing - .09 * pleat - .81 * slub + .23 * train + .7 * thickness) + .22 * hem;
@@ -138,6 +144,8 @@ export const curtainFragment = `
       transmission.r += density * (.28 * crease + .15 * (lit - .64) + .32 * fleck);
       transmission.r += .10 * lit * smoothstep(1., 3., abs(world.x)) * ridge;
       transmission *= mix(vec3(1.), vec3(.7,.62,.61), 1. - backlight);
+      transmission *= exp(-.48*liveState.w*shade);
+      transmission += spill*vec3(.17,.09,.035)*exp(-max(.0,weight));
       transmission = clamp(transmission, vec3(.10, .012, .008), vec3(1.));
       gl_FragColor = vec4(coverage * (1. - transmission), 1.);
     #else
@@ -156,11 +164,12 @@ export const curtainFragment = `
       vec3 silk = vec3(.086, .003, .001) + dye.rgb * vec3(.89, .72, .87) * light;
       silk += vec3(.29, .039, .012) * spec * light * (.48 + grazing);
       silk *= mix(.57, 1., backlight) * (1. - .83 * wash.w);
+      silk += gel * spill * (.12+.38*spec+.12*ridge);
       silk += gel * (.24 * wash.z * spec * grazing * light);
       float alpha = min(.97, 1. - exp(-1.72 * weight) + .1 * hem);
       alpha *= 1. - .66 * smoothstep(.6, .77, st.y);
       alpha *= 1. - smoothstep(.91, 1., st.y);
-      gl_FragColor = vec4(silk * glow, alpha * coverage);
+      gl_FragColor = vec4(silk * glow * (1.-.94*liveState.x), alpha * coverage);
     #endif
   }
 `;
@@ -182,13 +191,14 @@ export const threadVertex = `
 `;
 
 export const threadFragment = `
+  uniform vec4 liveState;
   uniform float glow;
   varying vec2 st;
   varying float glint;
   void main(){
     float thread = 1. - smoothstep(.01, .5, abs(st.x - .5));
     float taper = smoothstep(.04,.23,st.y) * (1. - smoothstep(.97,1.,st.y));
-    gl_FragColor = vec4(vec3(1.67,.078,.024) * glow, .74 * thread * taper * (.42 + .58 * glint));
+    gl_FragColor = vec4(vec3(1.67,.078,.024) * glow * (1.-liveState.x), .74 * thread * taper * (.42 + .58 * glint));
   }
 `;
 

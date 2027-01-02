@@ -1,3 +1,4 @@
+import { veilGradeGLSL } from "./veilGrade";
 import { concertGLSL } from "./veilConcert";
 import * as THREE from "three";
 
@@ -68,6 +69,7 @@ export function createApron() {
 // legacy stage, so the live dancer and the moving cloth share the same light.
 export const brushedLacquer = `
   ${concertGLSL}
+  ${veilGradeGLSL}
   uniform sampler2D tDiffuse;
   uniform float glow;
   varying vec4 projected;
@@ -117,6 +119,7 @@ export const brushedLacquer = `
     lacquer *= .55 + .45 * mix(footprint, 1., rough);
     lacquer += vec3(.016,.005,.003) + vec3(.018,.002,.001) * footprint;
     lacquer *= 1. - .68 * wash.w;
+    lacquer = veilBacklight(lacquer);
     if (wash.z > .001) {
       float spots = 0.;
       for (int pair = 0; pair < 2; ++pair) {
@@ -135,6 +138,13 @@ export const brushedLacquer = `
     float lip = 2.7 - surface.y + .036 * brush;
     lacquer *= .48 + .52 * smoothstep(.0,.29,lip);
     lacquer += vec3(.18,.032,.011) * pool(lip - .095,.028) * glints;
-    gl_FragColor = vec4(lacquer, 1.);
+    if (liveState.w > .005) {
+      for (int i=0; i<6; i++) {
+        vec4 b = rearBeams[i];
+        vec2 d = surface - vec2(b.x,-b.y);
+        lacquer += beamColor(b) * .48 * exp(-22.*d.x*d.x-5.*d.y*d.y);
+      }
+    }
+    gl_FragColor = vec4(gradeVeil(lacquer,liveState.w) * (1.-.965*liveState.x), 1.);
   }
 `;

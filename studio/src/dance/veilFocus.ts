@@ -1,4 +1,6 @@
+import { liveHaze } from "./liveRig";
 import * as THREE from "three";
+import { veilGradeGLSL } from "./veilGrade";
 import { concertGLSL, createVeilConcert } from "./veilConcert";
 import { atmosphereGLSL } from "./veilAtmosphere";
 import { throughSilk } from "./veilLight";
@@ -39,6 +41,8 @@ export function createVeilFocus(stage: THREE.Group, rear: THREE.Mesh[], light: T
       uniform vec2 spread;
       ${concertGLSL}
       ${atmosphereGLSL}
+      ${liveHaze}
+  ${veilGradeGLSL}
       varying vec2 st;
       varying vec3 look;
       void main() {
@@ -55,7 +59,8 @@ export function createVeilFocus(stage: THREE.Group, rear: THREE.Mesh[], light: T
           vec3 p = cameraPosition + dir * (4.6 + float(i) * 1.55);
           vec2 d = (p.xy - vec2(-.35, 1.58)) * vec2(.47, .38);
           float shaft = exp(-dot(d, d)) * smoothstep(.0, 2., -p.z);
-          mist += shaft * exp(-2.6 * occlusion(p));
+          float shadow = exp(-2.6 * occlusion(p,liveState));
+          mist += shaft * shadow;
         }
         color *= vec3(.96, .87, .89);
         color += vec3(.043, .009, .004) * mist;
@@ -64,14 +69,19 @@ export function createVeilFocus(stage: THREE.Group, rear: THREE.Mesh[], light: T
         vec3 offset = cameraPosition - vec3(-2.48, .43, -5.65);
         vec3 along = dir * max(0., -dot(offset, dir));
         vec3 falloff = (offset + along) * vec3(1.28, 3.1, .96);
-        float spill = exp(-dot(falloff, falloff) - 1.5 * occlusion(cameraPosition + along));
+        float spill = exp(-dot(falloff, falloff) - 1.5 * occlusion(cameraPosition + along,liveState));
         float relief = smoothstep(.09, .87, color.r);
         color += vec3(.68, .141, .065) * spill * (.12 + .88 * relief);
         color *= 1. - .32 * smoothstep(.74, .91, wash.w);
+        color *= 1. - .46*liveState.w;
+        // A cool backlight catches the folds, leaving the unlit velvet red.
+        color = veilBacklight(color);
         if (wash.z > .001) {
           color += veilAtmosphere(dir);
         }
-        gl_FragColor = vec4(color, 1.);
+        color *= 1. - .985 * liveState.x;
+        if (liveState.y > 0. || liveState.w > .005) color += rearHaze(dir);
+        gl_FragColor = vec4(gradeVeil(color,liveState.w), 1.);
       }
     `,
   }));

@@ -1,3 +1,4 @@
+import { learnedScore } from "./liveScore";
 import type { Cut, Direction } from "./direction";
 import type { MusicMap } from "./musicMap";
 import type { MotionFrame } from "./motionMap";
@@ -42,7 +43,7 @@ export function planBar(map: MusicMap, index: number, frames: MotionFrame[]): Cu
 // Freeze a cut until the next downbeat even if later motion chunks arrive.
 export function createAutoDirector() {
   let last: MusicMap | undefined, cut: Cut | undefined;
-  return (map: MusicMap, beat: number, chunks?: Map<number, MotionFrame[]>): Direction => {
+  return (map: MusicMap, beat: number, chunks?: Map<number, MotionFrame[]>, playbackTime?: number): Direction => {
     const index = Math.min(map.bars.length-1, Math.max(0, Math.floor(beat/4)));
     if (!cut || last !== map || cut.beat !== index*4) {
       const start = index * 240/map.bpm + map.firstBeat;
@@ -64,6 +65,6 @@ export function createAutoDirector() {
       }
       last = map;
     }
-    return { ...cut, index, progress: Math.min(1, Math.max(0, (beat-cut.beat)/4)) };
+    return { ...cut, index, live: learnedScore(map, index, beat, playbackTime), progress: Math.min(1, Math.max(0, (beat-cut.beat)/4)) };
   };
 }
